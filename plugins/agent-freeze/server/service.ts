@@ -53,6 +53,9 @@ export class Service {
   private busy = false;
   private listeners = new Set<() => void>();
   constructor(readonly store: Store, readonly native = new Native()) {}
+  get subscriberCount(): number {
+    return this.listeners.size;
+  }
   subscribe(refresh: () => void) {
     this.listeners.add(refresh);
     return () => {

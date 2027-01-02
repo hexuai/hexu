@@ -18,8 +18,7 @@ fn embed_windows_resources(version: &str) {
         .iter()
         .map(|size| {
             let path = manifest_dir.join(format!("assets/icons/{size}x{size}/hexu.png"));
-            fs::read(&path)
-                .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+            fs::read(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
         })
         .collect();
     let icon_slices: Vec<&[u8]> = icon_files.iter().map(Vec::as_slice).collect();
@@ -71,7 +70,9 @@ fn embed_windows_resources(version: &str) {
             return;
         }
     }
-    panic!("could not convert Windows installer resources to COFF: install windres or llvm-windres");
+    panic!(
+        "could not convert Windows installer resources to COFF: install windres or llvm-windres"
+    );
 }
 
 fn main() {

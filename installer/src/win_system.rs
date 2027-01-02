@@ -11,61 +11,20 @@ mod url_handlers;
 /// Trims whitespace and surrounding quotes, converts `/` to `\`, strips trailing `\`
 /// (except drive roots like `C:\`), and lowercases ASCII characters.
 pub fn normalize_windows_path_key(entry: &str) -> String {
-    let trimmed = entry.trim().trim_matches('"').trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let mut normalized = trimmed.replace('/', "\\");
-    while normalized.ends_with('\\') && !is_drive_root(&normalized) {
-        normalized.pop();
-    }
-    normalized.to_ascii_lowercase()
+    hexu_paseo_home_plugin::paths::normalize_windows_path_key(entry)
 }
 
 /// Formats a directory path for insertion into Windows `PATH` (`\` separators, no trailing `\`
 /// unless drive root).
 pub fn format_windows_path_entry(dir: &str) -> String {
-    let trimmed = dir.trim().trim_matches('"').trim();
-    let mut formatted = trimmed.replace('/', "\\");
-    while formatted.ends_with('\\') && !is_drive_root(&formatted) {
-        formatted.pop();
-    }
-    formatted
-}
-
-fn is_drive_root(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+    hexu_paseo_home_plugin::paths::format_windows_path_entry(dir)
 }
 
 /// Appends `bin_dir` to a Windows `PATH` string if not already present (case-insensitive,
 /// ignoring slash direction and trailing backslashes). Preserves all existing entries and
 /// their original casing/order. Returns `None` when no update is needed.
 pub fn merge_windows_path(existing: &str, bin_dir: &str) -> Option<String> {
-    let target_key = normalize_windows_path_key(bin_dir);
-    if target_key.is_empty() {
-        return None;
-    }
-    let mut kept = Vec::new();
-    for part in existing.split(';') {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if normalize_windows_path_key(trimmed) == target_key {
-            return None;
-        }
-        kept.push(trimmed);
-    }
-    let formatted = format_windows_path_entry(bin_dir);
-    if kept.is_empty() {
-        Some(formatted)
-    } else {
-        let mut out = kept.join(";");
-        out.push(';');
-        out.push_str(&formatted);
-        Some(out)
-    }
+    hexu_paseo_home_plugin::paths::merge_windows_path(existing, bin_dir)
 }
 
 /// Adds `bin_dir` to `HKCU\Environment\Path` on Windows and broadcasts `WM_SETTINGCHANGE`.
@@ -132,8 +91,9 @@ fn register_user_path_windows(bin_dir: &Path) -> Result<bool> {
     use windows_sys::Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS},
         System::Registry::{
-            HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
-            REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW,
+            HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ,
+            REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
+            RegQueryValueExW, RegSetValueExW,
         },
         UI::WindowsAndMessaging::{
             HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -344,8 +304,14 @@ mod tests {
     #[test]
     fn windows_path_merge_deduplicates_case_insensitively_and_ignores_trailing_slash() {
         let existing = r"C:\Tools;c:\users\alex\.local\bin\;C:\Other";
-        assert_eq!(merge_windows_path(existing, r"C:\Users\Alex\.local\bin"), None);
-        assert_eq!(merge_windows_path(existing, "C:/Users/Alex/.local/bin/"), None);
+        assert_eq!(
+            merge_windows_path(existing, r"C:\Users\Alex\.local\bin"),
+            None
+        );
+        assert_eq!(
+            merge_windows_path(existing, "C:/Users/Alex/.local/bin/"),
+            None
+        );
         assert_eq!(
             merge_windows_path(r#""C:\Users\Alex\.local\bin""#, r"C:\Users\Alex\.local\bin"),
             None
@@ -358,10 +324,7 @@ mod tests {
             merge_windows_path("", r"C:\Users\Alex\.local\bin\"),
             Some(r"C:\Users\Alex\.local\bin".into())
         );
-        assert_eq!(
-            merge_windows_path(";; ;", r"D:\"),
-            Some(r"D:\".into())
-        );
+        assert_eq!(merge_windows_path(";; ;", r"D:\"), Some(r"D:\".into()));
         assert_eq!(merge_windows_path(r"d:\", r"D:\"), None);
         assert_eq!(merge_windows_path(r"C:\Tools", ""), None);
     }

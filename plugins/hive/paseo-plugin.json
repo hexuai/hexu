@@ -1,0 +1,65 @@
+{
+  "id": "hive",
+  "name": "Hive",
+  "version": "0.1.0",
+  "description": "Optional read-only Hive daemon plugin providing workspace-scoped run projections over Manager spydrList without scheduler authority.",
+  "media": ["assets/overview.png"],
+  "requirements": { "paseo": ">=0.23.2" },
+  "managerSummary": {
+    "id": "hive",
+    "description": "Read-only Hive run counts, freshness, and workspace-scoped status."
+  },
+  "managerActions": {
+    "hive.runs.list": {
+      "rpc": true,
+      "title": "List Hive runs",
+      "description": "Read workspace-scoped Hive run projections without modifying scheduler state.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["all", "active", "awaiting_approval", "paused", "failed", "closed"]
+          },
+          "workspace": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "hostId": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "query": { "type": "string", "maxLength": 300 },
+          "includeTasks": { "type": "boolean" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "staleAfterMs": { "type": "integer", "minimum": 1000, "maximum": 86400000 },
+          "allowStale": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "hive.runs.get": {
+      "rpc": true,
+      "title": "Inspect Hive run",
+      "description": "Read one workspace-scoped Hive run projection by runId or query.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "runId": { "type": "integer", "minimum": 1 },
+          "spydrRunId": { "type": "integer", "minimum": 1 },
+          "query": { "type": "string", "maxLength": 300 },
+          "workspace": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "hostId": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "includeTasks": { "type": "boolean" },
+          "staleAfterMs": { "type": "integer", "minimum": 1000, "maximum": 86400000 },
+          "allowStale": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "spydr.runs.list": {
+      "hidden": true
+    },
+    "spydr.runs.get": {
+      "hidden": true
+    }
+  }
+}

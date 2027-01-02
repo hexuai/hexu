@@ -17,7 +17,7 @@ Sharing starts off. A human with management access must accept the warning to ho
 
 ## Team workflow
 
-1. [Start a workspace board](README.md#start-sharing). Use the shortest practical lifetime. Keep agents off while establishing the group.
+1. [Start a workspace board](README.md). Use the shortest practical lifetime. Keep agents off while establishing the group.
 2. Confirm each full public key with its owner over a trusted channel. Ignore display names as proof of identity. **Approve (Read-Only)** for observers. Use **Approve (Read-Write)** only for contributors. **Reject & Ban** disconnects and blocks that key.
 3. For a known team, add keys under **Change settings → Approved keys** and select **Allowlist** before sending the ID. Unknown keys then fail before the board handshake. **Open (higher risk)** allows anyone with the ID to enter as a writer while unlocked, subject to roles, bans, freeze and limits. Changing modes disconnects unapproved keys.
 4. Check the connected list and select **Lock new joins**. Waiting peers disconnect. Existing connections stay up. Only preapproved keys can reconnect. Unlock to admit a new key. An open-mode connection has no saved approval unless you assign a role.

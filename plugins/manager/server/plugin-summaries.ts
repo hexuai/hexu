@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -21,7 +22,17 @@ import {
   type PluginSummaryResult,
   type PluginSummarySource,
 } from "../shared/plugin-summary";
-import { listSortieSessions, type CommandRunner } from "./sortie-bridge";
+
+/** Real `DaemonClient.invokePluginRpc` signature exposed on caller-scoped `PaseoApi`. */
+export type PluginRpcInvoker = (
+  pluginId: string,
+  method: string,
+  input: unknown,
+) => Promise<unknown>;
+
+export type SummaryPaseoApi = PaseoApi & {
+  readonly invokePluginRpc?: PluginRpcInvoker;
+};
 
 export type PluginRpcCaller = (
   pluginId: string,
@@ -31,11 +42,10 @@ export type PluginRpcCaller = (
 ) => Promise<unknown>;
 
 export interface PluginSummaryOptions {
-  paseo?: PaseoApi;
+  paseo?: SummaryPaseoApi;
   dataDir?: string;
   paseoHome?: string;
   rpcCaller?: PluginRpcCaller;
-  sortieRunner?: CommandRunner;
   timeoutMs?: number;
   maxBytes?: number;
   signal?: AbortSignal;
@@ -51,12 +61,10 @@ interface BuiltinSummarySpec {
 }
 
 interface AdapterContext {
-  paseo?: PaseoApi;
+  paseo?: SummaryPaseoApi;
   paseoHome: string;
   rpcCaller: PluginRpcCaller | null;
   rpcPluginId: string;
-  sortieRunner?: CommandRunner;
-  timeoutMs: number;
   signal: AbortSignal;
   now: Date;
 }
@@ -168,6 +176,7 @@ export function sanitizeUntrustedValue(
     );
   }
 
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return null;
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     let count = 0;
@@ -367,17 +376,28 @@ function clampTimeoutMs(value: number | undefined): number {
   return Math.max(PLUGIN_SUMMARY_MIN_TIMEOUT_MS, Math.min(PLUGIN_SUMMARY_MAX_TIMEOUT_MS, Math.floor(value)));
 }
 
+/**
+ * Resolves the caller-scoped inter-plugin RPC invoker.
+ *
+ * Aligns with real `DaemonClient.invokePluginRpc(pluginId, method, input) -> Promise<output>`
+ * exposed on caller-scoped `PaseoApi` (exact 3 arguments, no `AbortSignal` 4th argument,
+ * preserves `this` binding, returns unwrapped `payload.output`). Never falls back to an
+ * ambient or service-account client when absent.
+ */
 function resolveRpcCaller(options: PluginSummaryOptions): PluginRpcCaller | null {
   if (options.rpcCaller) return options.rpcCaller;
-  const candidate = (options.paseo as { invokePluginRpc?: unknown } | undefined)?.invokePluginRpc;
+  const paseo = options.paseo;
+  if (!paseo || typeof paseo !== "object") return null;
+  const candidate = (paseo as { invokePluginRpc?: unknown }).invokePluginRpc;
   if (typeof candidate === "function") {
-    return (pluginId, method, input) =>
-      (candidate as (pluginId: string, method: string, input: unknown) => Promise<unknown>).call(
-        options.paseo,
-        pluginId,
-        method,
-        input,
-      );
+    return async (pluginId, method, input, signal) => {
+      if (signal.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new SummaryCancelledError();
+      }
+      return await (candidate as PluginRpcInvoker).call(paseo, pluginId, method, input);
+    };
   }
   return null;
 }
@@ -389,20 +409,51 @@ class SummaryTimeoutError extends Error {
   }
 }
 
+class SummaryCancelledError extends Error {
+  constructor() {
+    super("Summary collection cancelled.");
+    this.name = "SummaryCancelledError";
+  }
+}
+
+function isAccessDeniedError(error: unknown): boolean {
+  const rec = asRecord(error);
+  const code = typeof rec?.code === "string" ? rec.code.toLowerCase() : "";
+  if (
+    code === "access_denied" ||
+    code === "permission_denied" ||
+    code === "forbidden" ||
+    code === "unauthorized"
+  ) {
+    return true;
+  }
+  if (!(error instanceof Error)) return false;
+  if (error.name === "PluginAccessDeniedError") return true;
+  return /\b(?:not authorized|access[_ ]denied|permission denied|missing permission|forbidden|unauthorized)\b/i.test(
+    error.message,
+  );
+}
+
+function isTransportOrScopeClosedError(error: unknown): boolean {
+  const rec = asRecord(error);
+  if (rec?.code === "DAEMON_CONNECTION_LOST") return true;
+  if (!(error instanceof Error)) return false;
+  return /\b(?:transport not connected|call scope ended|cannot be used after its handler returned|paseo api is disposed|client is closed)\b/i.test(
+    error.message,
+  );
+}
+
 async function withTimeout<T>(
   timeoutMs: number,
   parentSignal: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  if (parentSignal?.aborted) {
+    throw new SummaryCancelledError();
+  }
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const onParentAbort = () => controller.abort(parentSignal?.reason);
-  if (parentSignal) {
-    if (parentSignal.aborted) {
-      throw new Error("Summary collection cancelled.");
-    }
-    parentSignal.addEventListener("abort", onParentAbort, { once: true });
-  }
+  let onParentAbort: (() => void) | undefined;
   try {
     return await new Promise<T>((resolve, reject) => {
       let settled = false;
@@ -410,11 +461,23 @@ async function withTimeout<T>(
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (parentSignal && onParentAbort) {
+          parentSignal.removeEventListener("abort", onParentAbort);
+        }
         fn();
       };
+      onParentAbort = () => {
+        const err = new SummaryCancelledError();
+        controller.abort(parentSignal?.reason ?? err);
+        done(() => reject(err));
+      };
+      if (parentSignal) {
+        parentSignal.addEventListener("abort", onParentAbort, { once: true });
+      }
       timer = setTimeout(() => {
-        controller.abort(new SummaryTimeoutError(timeoutMs));
-        done(() => reject(new SummaryTimeoutError(timeoutMs)));
+        const err = new SummaryTimeoutError(timeoutMs);
+        controller.abort(err);
+        done(() => reject(err));
       }, timeoutMs);
       Promise.resolve()
         .then(() => run(controller.signal))
@@ -425,7 +488,7 @@ async function withTimeout<T>(
     });
   } finally {
     if (timer) clearTimeout(timer);
-    if (parentSignal) parentSignal.removeEventListener("abort", onParentAbort);
+    if (parentSignal && onParentAbort) parentSignal.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -445,9 +508,9 @@ async function readBoundedJson(filePath: string): Promise<unknown | null> {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return null;
+  return value as Record<string, unknown>;
 }
 
 function countBy(items: readonly string[]): Record<string, number> {
@@ -463,7 +526,7 @@ function countBy(items: readonly string[]): Record<string, number> {
   );
 }
 
-async function listAgentRecords(paseo: PaseoApi | undefined): Promise<Array<Record<string, unknown>>> {
+async function listAgentRecords(paseo: SummaryPaseoApi | undefined): Promise<Array<Record<string, unknown>>> {
   if (!paseo?.agents?.list) return [];
   const res = await paseo.agents.list({ page: { limit: 200 } });
   const entries = (res as { entries?: unknown[] })?.entries ?? [];
@@ -480,7 +543,7 @@ function isFutureIso(value: unknown, nowMs: number): boolean {
   return Number.isFinite(ms) && ms > nowMs;
 }
 
-// --- Built-in read-only adapters for the 7 core plugins ---
+// --- Built-in read-only adapters ---
 
 async function readYoloAdapter(ctx: AdapterContext): Promise<AdapterResult> {
   if (ctx.rpcCaller) {
@@ -548,6 +611,12 @@ async function readCleanupAdapter(ctx: AdapterContext): Promise<AdapterResult> {
     return {
       status: "unavailable",
       reason: "Cleanup plugin RPC unavailable to run stuck.list.",
+    };
+  }
+  if (!ctx.paseo?.agents?.list) {
+    return {
+      status: "unavailable",
+      reason: "Daemon agent list API unavailable for Cleanup summary.",
     };
   }
   const agents = await listAgentRecords(ctx.paseo);
@@ -748,47 +817,82 @@ async function readCuaAdapter(ctx: AdapterContext): Promise<AdapterResult> {
   };
 }
 
-async function readSortieAdapter(ctx: AdapterContext): Promise<AdapterResult> {
-  const res = await listSortieSessions({
-    runner: ctx.sortieRunner,
-    timeoutMs: ctx.timeoutMs,
-    signal: ctx.signal,
-  });
-  if (res.error) {
-    return {
-      status: "unavailable",
-      reason: res.error,
-    };
-  }
-  return {
-    status: "ok",
-    source: "read_only_state",
-    dataAt: normalizeIsoTimestamp(res.updatedAt),
-    summary: {
-      available: res.available,
-      sessionCount: res.sessions.length,
-      machines: countBy(res.sessions.map((s) => s.machine || "unknown")),
-      backends: countBy(res.sessions.map((s) => s.backend || "unknown")),
-      profiles: countBy(res.sessions.map((s) => s.profile || "unknown")),
-      warningCount: res.warning ? res.warning.split("\n").filter(Boolean).length : 0,
-      sessions: res.sessions.slice(0, 10).map((s) => ({
-        id: s.id,
-        name: s.name,
-        machine: s.machine,
-        backend: s.backend,
-        profile: s.profile,
-        branch: s.branch,
-        created: s.created,
-      })),
-    },
-    ...(res.warning ? { warnings: [res.warning] } : {}),
-  };
-}
-
 function sanitizeAccountLabel(label: unknown, autoLabel: unknown): string {
   if (typeof label !== "string") return "";
   if (autoLabel === true && label.includes("@")) return "[account]";
   return redactUntrustedText(label, 48);
+}
+
+const usageText = z.string().transform((v) => redactUntrustedText(v, 100));
+const timestamp = z.string().transform(normalizeIsoTimestamp).nullish();
+const optionalNumber = z.number().nullish();
+const point = z.tuple([z.number(), z.number()]);
+
+function pace(history: [number, number][], reset?: string | null) {
+  const last = history.at(-1);
+  if (!last) return {};
+  const hour = 3_600_000;
+  const cutoff = last[0] - 3 * hour;
+  const i = history.findIndex(([time]) => time >= cutoff);
+  const first = history[i];
+  if (!first) return {};
+  const span = last[0] - (history[i - 1]?.[1] === first[1] ? cutoff : first[0]);
+  if (span < hour / 4) return {};
+  const rate = (last[1] - first[1]) * hour / span;
+  if (!Number.isFinite(rate) || rate < 0) return {};
+  const out = last[0] + (100 - last[1]) * hour / rate;
+  return {
+    burnPerHour: Math.round(rate * 10) / 10,
+    runsOutAt: out > last[0] && out < (reset ? Date.parse(reset) : 8.64e15)
+      ? new Date(out).toISOString() : null,
+  };
+}
+
+const quotaWindow = z.object({
+  id: usageText.optional(), label: usageText, usedPercent: z.number(), resetsAt: timestamp,
+  minutes: optionalNumber, burnPerHour: optionalNumber, runsOutAt: timestamp,
+  history: z.array(point).catch([]),
+}).transform(({ history, ...window }) => ({ ...pace(history, window.resetsAt), ...window }));
+
+const quotaReading = z.object({
+  fetchedAt: timestamp,
+  windows: z.array(quotaWindow.nullable().catch(null)).transform((ws) => ws.filter((w) => w !== null)),
+  cached: z.boolean().optional(),
+  resets: z.object({
+    available: z.number(), usableNow: z.boolean(), blockedReason: usageText.nullish(),
+    expiresAt: timestamp, refills: z.array(usageText).optional(),
+  }).nullish().catch(null),
+  credits: z.object({ balance: optionalNumber, unlimited: z.boolean().optional() }).nullish().catch(null),
+  extraUsage: z.object({
+    enabled: z.boolean(), spend: optionalNumber, limit: optionalNumber, currency: usageText.nullish(),
+  }).nullish().catch(null),
+  agyCredits: optionalNumber, agyCreditsCached: z.boolean().optional(),
+  fableResets: optionalNumber, checkResetsInClaude: z.boolean().optional(),
+});
+
+export async function readHostUsage(home: string, accountId?: string) {
+  for (const root of ["subscriptions", "paseo-subscriptions"]) {
+    const dir = path.join(home, root, "data");
+    const state = asRecord(await readBoundedJson(path.join(dir, "state.json")));
+    if (!state) continue;
+    const usage = asRecord(await readBoundedJson(path.join(dir, "usage.json")));
+    if (!usage || !Array.isArray(state.accounts)) return null;
+    const accounts = state.accounts.flatMap((item) => {
+      const a = asRecord(item);
+      if (!a || typeof a.id !== "string" || (accountId && a.id !== accountId)) return [];
+      const reading = asRecord(usage[a.id]);
+      const parsed = quotaReading.safeParse(reading);
+      return [{
+        id: redactUntrustedText(a.id, 80),
+        family: typeof a.family === "string" ? redactUntrustedText(a.family, 32) : "unknown",
+        disabled: a.disabled === true,
+        refreshFailed: Boolean(reading?.error),
+        ...(parsed.success ? parsed.data : { windows: [], fetchedAt: null }),
+      }];
+    });
+    return accounts.some((a) => a.windows.length) ? accounts : null;
+  }
+  return null;
 }
 
 async function readSubscriptionsAdapter(ctx: AdapterContext): Promise<AdapterResult> {
@@ -976,12 +1080,6 @@ export const BUILTIN_PLUGIN_SUMMARIES: readonly BuiltinSummarySpec[] = [
     adapter: readCuaAdapter,
   },
   {
-    id: "sortie",
-    name: "Sortie",
-    description: "Sortie VM session counts by machine, backend, and profile.",
-    adapter: readSortieAdapter,
-  },
-  {
     id: "subscriptions",
     legacyId: "paseo-subscriptions",
     name: "Subscriptions",
@@ -1009,10 +1107,22 @@ function configuredEntryFor(
 interface PluginConfigMap {
   pluginsEnabled: boolean;
   plugins: Record<string, { enabled?: boolean; path?: string }>;
+  blockedReason?: string;
 }
 
-async function loadPluginConfig(paseo: PaseoApi | undefined): Promise<PluginConfigMap> {
-  if (!paseo?.config?.get) return { pluginsEnabled: true, plugins: {} };
+async function loadPluginConfig(
+  paseo: SummaryPaseoApi | undefined,
+  allowWithoutPaseo = false,
+): Promise<PluginConfigMap> {
+  if (!paseo) {
+    if (allowWithoutPaseo) return { pluginsEnabled: true, plugins: {} };
+    return {
+      pluginsEnabled: false,
+      plugins: {},
+      blockedReason: "Caller-scoped Paseo API is unavailable.",
+    };
+  }
+  if (!paseo.config?.get) return { pluginsEnabled: true, plugins: {} };
   try {
     const res = await paseo.config.get();
     const config = (res as { config?: Record<string, unknown> })?.config ?? {};
@@ -1030,7 +1140,17 @@ async function loadPluginConfig(paseo: PaseoApi | undefined): Promise<PluginConf
       pluginsEnabled: config.pluginsEnabled !== false,
       plugins,
     };
-  } catch {
+  } catch (error) {
+    if (isAccessDeniedError(error) || isTransportOrScopeClosedError(error)) {
+      const message = error instanceof Error ? error.message : String(error ?? "Access denied.");
+      return {
+        pluginsEnabled: false,
+        plugins: {},
+        blockedReason:
+          redactUntrustedText(message, PLUGIN_SUMMARY_MAX_DESCRIPTION_LEN) ||
+          "Access denied reading daemon plugin configuration.",
+      };
+    }
     return { pluginsEnabled: true, plugins: {} };
   }
 }
@@ -1052,10 +1172,10 @@ async function readManifestSummary(pluginPath: string): Promise<{ id: string; na
   }
 }
 
-export async function listPluginSummaryDeclarations(
-  options: PluginSummaryOptions = {},
+async function buildPluginSummaryDeclarations(
+  config: PluginConfigMap,
 ): Promise<PluginSummaryDeclaration[]> {
-  const config = await loadPluginConfig(options.paseo);
+  if (config.blockedReason) return [];
   const byId = new Map<string, PluginSummaryDeclaration>();
 
   for (const spec of BUILTIN_PLUGIN_SUMMARIES) {
@@ -1096,13 +1216,20 @@ export async function listPluginSummaryDeclarations(
   return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
+export async function listPluginSummaryDeclarations(
+  options: PluginSummaryOptions = {},
+): Promise<PluginSummaryDeclaration[]> {
+  const config = await loadPluginConfig(options.paseo, Boolean(options.rpcCaller));
+  return buildPluginSummaryDeclarations(config);
+}
+
 async function tryStandardSummaryRpc(
   declaration: PluginSummaryDeclaration,
   rpcPluginId: string,
   rpcCaller: PluginRpcCaller,
   signal: AbortSignal,
   maxBytes: number,
-): Promise<{ result?: PluginSummaryResult; error?: string }> {
+): Promise<{ result?: PluginSummaryResult; error?: string; failClosed?: boolean }> {
   try {
     const raw = await rpcCaller(rpcPluginId, MANAGER_SUMMARY_RPC_NAME, {}, signal);
     const parsed = pluginSummaryResponseSchema.safeParse(raw);
@@ -1144,9 +1271,15 @@ async function tryStandardSummaryRpc(
       ),
     };
   } catch (error) {
-    if (error instanceof SummaryTimeoutError) throw error;
+    if (error instanceof SummaryTimeoutError || error instanceof SummaryCancelledError) throw error;
     const message = error instanceof Error ? error.message : String(error ?? "RPC error");
-    return { error: redactUntrustedText(message, PLUGIN_SUMMARY_MAX_DESCRIPTION_LEN) };
+    const safeMessage = redactUntrustedText(message, PLUGIN_SUMMARY_MAX_DESCRIPTION_LEN);
+    // Preserve authorization denials and closed caller scopes: never fall back to local files
+    // or secondary adapter RPCs when the caller was denied or its scope ended.
+    if (isAccessDeniedError(error) || isTransportOrScopeClosedError(error)) {
+      return { error: safeMessage, failClosed: true };
+    }
+    return { error: safeMessage };
   }
 }
 
@@ -1154,10 +1287,9 @@ async function readSinglePluginSummary(
   declaration: PluginSummaryDeclaration,
   config: PluginConfigMap,
   options: {
-    paseo?: PaseoApi;
+    paseo?: SummaryPaseoApi;
     paseoHome: string;
     rpcCaller: PluginRpcCaller | null;
-    sortieRunner?: CommandRunner;
     timeoutMs: number;
     maxBytes: number;
     signal?: AbortSignal;
@@ -1179,6 +1311,14 @@ async function readSinglePluginSummary(
       if (options.rpcCaller) {
         const standard = await tryStandardSummaryRpc(declaration, activeId, options.rpcCaller, signal, options.maxBytes);
         if (standard.result) return standard.result;
+        if (standard.failClosed) {
+          return unavailableResult(
+            declaration.id,
+            declaration.description,
+            standard.error || "Access denied for plugin summary RPC.",
+            options.maxBytes,
+          );
+        }
         rpcError = standard.error;
       }
 
@@ -1188,8 +1328,6 @@ async function readSinglePluginSummary(
           paseoHome: options.paseoHome,
           rpcCaller: options.rpcCaller,
           rpcPluginId: activeId,
-          sortieRunner: options.sortieRunner,
-          timeoutMs: options.timeoutMs,
           signal,
           now: options.now,
         });
@@ -1219,7 +1357,7 @@ async function readSinglePluginSummary(
         return unavailableResult(
           declaration.id,
           declaration.description,
-          "No plugin RPC connection is available to call manager.summary.",
+          "No caller-scoped plugin RPC connection is available to call manager.summary.",
           options.maxBytes,
         );
       }
@@ -1244,8 +1382,32 @@ export async function runPluginSummariesAction(
 ): Promise<PluginSummariesOutput> {
   const now = options.now?.() ?? new Date();
   const collectedAt = now.toISOString();
-  const config = await loadPluginConfig(options.paseo);
-  const declarations = await listPluginSummaryDeclarations(options);
+  const config = await loadPluginConfig(options.paseo, Boolean(options.rpcCaller));
+  if (config.blockedReason) {
+    if (input.action === "list") {
+      return {
+        ok: false,
+        action: "list",
+        untrusted: true,
+        collectedAt,
+        count: 0,
+        declarations: [],
+        message: config.blockedReason,
+      };
+    }
+    return {
+      ok: false,
+      action: "read",
+      untrusted: true,
+      collectedAt,
+      count: 0,
+      availableCount: 0,
+      unavailableCount: 0,
+      summaries: [],
+      message: config.blockedReason,
+    };
+  }
+  const declarations = await buildPluginSummaryDeclarations(config);
 
   if (input.action === "list") {
     return {
@@ -1303,7 +1465,6 @@ export async function runPluginSummariesAction(
         paseo: options.paseo,
         paseoHome,
         rpcCaller,
-        sortieRunner: options.sortieRunner,
         timeoutMs,
         maxBytes,
         signal: options.signal,

@@ -4,9 +4,13 @@ description: Hand off the current task to another agent with full context. Use w
 user-invocable: true
 ---
 
-Transfer the task to a fresh agent with **zero context**: the briefing must be self-contained. Input: user request, conversation, and skill arguments.
+Always write the product name `hexu` in lowercase, even in headings and at the start of sentences.
 
-Read the **hexu** skill (else **paseo**). Before creating the agent, call `list_profiles` and read every profile's `notes`.
+Transfer the task to a fresh agent with zero context. The briefing must be self-contained. Input: user request, conversation, and skill arguments.
+
+**hexu** owns CLI and delegation. Use **hexu-board** for coordination, **hexu-manager** for Manager ops, **hexu-plugin** for the daemon plugin SDK, and **hexu-ui-plugin** for native rendering.
+
+Read **hexu** (else **paseo**). Before creating the agent, call `list_profiles` and read every profile's `notes`.
 
 ## Arguments
 

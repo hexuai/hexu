@@ -7,6 +7,7 @@ import { ImagePuller } from "./image-pull";
 import type { PrivateDesktopManager } from "./private-desktop";
 import { buildStatusHints, resolveTarget } from "./resolve";
 import type { CuaStore } from "./store";
+import { buildCuaSummary, buildCuaUnavailableSummary } from "./summary";
 import type { TailRemoteManager } from "./tailremote";
 import { resolveWorkspaceCwd } from "./workspace";
 
@@ -186,55 +187,9 @@ export function registerStatus(
   server.handle(managerSummary, async (_input, { paseo }) => {
     try {
       const status = await buildStatus({ refresh: false }, paseo);
-      return {
-        version: 1 as const,
-        id: "cua-driver" as const,
-        description: "Computer Use target, driver, private desktop, and takeover status.",
-        status: "ok" as const,
-        dataAt: status.updatedAt,
-        summary: {
-          liveDriverChecked: true,
-          defaultTarget: status.config.defaultTarget,
-          effectiveTarget: status.resolution.effective,
-          targetSource: status.resolution.source,
-          targetReady: status.resolution.ready,
-          targetReason: status.resolution.reason,
-          localControlEnabled: status.config.localControlEnabled,
-          localAvailable: status.local.available,
-          localRunning: status.local.running,
-          localDoctorOk: status.local.doctorOk,
-          usingCustomBinary: status.config.customBinaryPath !== null,
-          usingCustomSocket: status.local.usingCustomSocket,
-          privateDesktopRuntime: status.privateDesktop.runtime,
-          privateDesktopRuntimeReady: status.privateDesktop.runtimeReady,
-          privateDesktopImageReady: status.privateDesktop.imageReady,
-          privateDesktopState: status.privateDesktop.state,
-          privateDesktopIsolation: status.privateDesktop.isolation,
-          privateDesktopWorkspaceShare: status.privateDesktop.workspaceShare,
-          takeoverPaused: status.takeover.paused,
-          takeoverPausedAt: status.takeover.pausedAt,
-          takeoverPausedBy: status.takeover.pausedBy,
-          tailremoteSupported: status.tailremote?.supported ?? false,
-          tailremoteInstalled: status.tailremote?.installed ?? false,
-          tailremoteRunning: status.tailremote?.running ?? false,
-          tailremoteMode: status.tailremote?.mode ?? null,
-          hintCount: status.hints.length,
-          prerequisitesMissing: (status.prerequisites ?? []).filter((p) => p.state !== "ok").map((p) => ({
-            id: p.id,
-            target: p.target,
-            state: p.state,
-          })),
-        },
-      };
-    } catch (error) {
-      return {
-        version: 1 as const,
-        id: "cua-driver" as const,
-        description: "Computer Use target, driver, private desktop, and takeover status.",
-        status: "unavailable" as const,
-        dataAt: null,
-        reason: error instanceof Error ? error.message.slice(0, 200) : "Computer Use status unavailable.",
-      };
+      return buildCuaSummary(status);
+    } catch {
+      return buildCuaUnavailableSummary();
     }
   });
 

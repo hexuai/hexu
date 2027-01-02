@@ -269,9 +269,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hexu-home-api"
+version = "0.1.0"
+dependencies = [
+ "hexu-plugin-api",
+]
+
+[[package]]
 name = "hexu-installer"
 version = "1.0.6"
 dependencies = [
+ "hexu-home-api",
+ "hexu-network",
+ "hexu-paseo-home-plugin",
+ "hexu-plugin-api",
+ "hexu-updates-replacement-api",
+ "hexu-updates-replacement-plugin",
+ "hexu-updates-selection-api",
+ "hexu-updates-selection-plugin",
  "rcgen",
  "rustls",
  "rustls-native-certs",
@@ -281,6 +296,56 @@ dependencies = [
  "ureq",
  "webpki-root-certs",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hexu-network"
+version = "0.1.0"
+
+[[package]]
+name = "hexu-paseo-home-plugin"
+version = "0.1.0"
+dependencies = [
+ "hexu-home-api",
+ "hexu-plugin-api",
+]
+
+[[package]]
+name = "hexu-plugin-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hexu-updates-replacement-api"
+version = "0.1.0"
+dependencies = [
+ "hexu-plugin-api",
+]
+
+[[package]]
+name = "hexu-updates-replacement-plugin"
+version = "0.1.0"
+dependencies = [
+ "hexu-plugin-api",
+ "hexu-updates-replacement-api",
+]
+
+[[package]]
+name = "hexu-updates-selection-api"
+version = "0.1.0"
+dependencies = [
+ "hexu-plugin-api",
+]
+
+[[package]]
+name = "hexu-updates-selection-plugin"
+version = "0.1.0"
+dependencies = [
+ "hexu-plugin-api",
+ "hexu-updates-selection-api",
 ]
 
 [[package]]

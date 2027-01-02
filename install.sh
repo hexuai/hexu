@@ -96,7 +96,7 @@ latest_tag_for() {
   tag="$(fetch_url -fsS -o /dev/null -w '%{redirect_url}' "$latest_url" 2>/dev/null || true)"
   tag="${tag##*/releases/tag/}"
   case "$tag" in
-    '' | */*) return 0 ;;
+    '' | '.' | '..' | *[!A-Za-z0-9._-]*) return 0 ;;
   esac
   printf '%s\n' "$tag"
 }
@@ -137,26 +137,53 @@ api_release_with() {
   if [ ! -s "$cache_json" ]; then
     return 0
   fi
-  awk -v target="$target_asset" -v track="$track" '
+  LC_ALL=C awk -v target="$target_asset" -v track="$track" '
     function matches_track(tag) {
       if (track == "hexu") return tag ~ /^hexu-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$/
       if (track == "packages") return tag ~ /^hexu-packages-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$/
       if (track == "ui") return tag ~ /^(hexu-ui-v|v)[0-9]/
       return tag ~ /^(hexu-server-v|v)[0-9]/
     }
-    function cmp_tag(a, b,   ta, tb, na, nb, ia, ib, i, lim, va, vb, an, bn) {
-      ta = (index(a, "hexu-ui-v") == 1 || index(a, "hexu-server-v") == 1) ? 1 : 0
-      tb = (index(b, "hexu-ui-v") == 1 || index(b, "hexu-server-v") == 1) ? 1 : 0
+    function is_canonical(t) {
+      return (index(t, "hexu-v") == 1 || index(t, "hexu-ui-v") == 1 || index(t, "hexu-server-v") == 1 || index(t, "hexu-packages-v") == 1) ? 1 : 0
+    }
+    function norm_u64(s) {
+      sub(/^0+/, "", s)
+      if (s == "") s = "0"
+      if (length(s) > 20 || (length(s) == 20 && ("x" s) > "x18446744073709551615")) return ""
+      return s
+    }
+    function valid_tag_runs(t,   n, parts, i, count, norm) {
+      n = split(t, parts, /[^0-9]+/)
+      count = 0
+      for (i = 1; i <= n; i++) {
+        if (parts[i] != "") {
+          norm = norm_u64(parts[i])
+          if (norm == "") return 0
+          count++
+        }
+      }
+      return count > 0
+    }
+    function cmp_u64(a, b) {
+      if (length(a) != length(b)) return (length(a) > length(b)) ? 1 : -1
+      if (("x" a) == ("x" b)) return 0
+      return (("x" a) > ("x" b)) ? 1 : -1
+    }
+    function cmp_tag(a, b,   ta, tb, na, nb, ia, ib, i, lim, va, vb, an, bn, d) {
+      ta = is_canonical(a)
+      tb = is_canonical(b)
       if (ta != tb) return ta - tb
       na = split(a, ia, /[^0-9]+/)
       nb = split(b, ib, /[^0-9]+/)
       va = 0
-      for (i = 1; i <= na; i++) if (ia[i] != "") { va++; an[va] = ia[i] + 0 }
+      for (i = 1; i <= na; i++) if (ia[i] != "") { va++; an[va] = norm_u64(ia[i]) }
       vb = 0
-      for (i = 1; i <= nb; i++) if (ib[i] != "") { vb++; bn[vb] = ib[i] + 0 }
+      for (i = 1; i <= nb; i++) if (ib[i] != "") { vb++; bn[vb] = norm_u64(ib[i]) }
       lim = (va < vb) ? va : vb
-      for (i = 1; i <= lim; i++) if (an[i] != bn[i]) return an[i] - bn[i]
-      return va - vb
+      for (i = 1; i <= lim; i++) { d = cmp_u64(an[i], bn[i]); if (d != 0) return d }
+      if (va != vb) return va - vb
+      return (("x" a) < ("x" b)) ? 1 : ((("x" a) > ("x" b)) ? -1 : 0)
     }
     BEGIN {
       in_str = 0; esc = 0; str = ""
@@ -208,7 +235,7 @@ api_release_with() {
         } else if (c == "}") {
           if (depth == 1) {
             if (!draft && !prerelease && has_asset && matches_track(tag) && tag ~ /^[A-Za-z0-9._-]+$/) {
-              if (best == "" || cmp_tag(tag, best) > 0) best = tag
+              if (tag != "." && tag != ".." && valid_tag_runs(tag) && (best == "" || cmp_tag(tag, best) > 0)) best = tag
             }
           }
           depth--
@@ -233,17 +260,39 @@ api_release_with() {
 
 # Succeeds if release tag $1 is strictly newer than $2 (dedicated component tags sort ahead of v*-hexu-*).
 tag_is_newer() {
-  awk -v a="$1" -v b="$2" '
+  LC_ALL=C awk -v a="$1" -v b="$2" '
+    function is_canonical(t) {
+      return (index(t, "hexu-v") == 1 || index(t, "hexu-ui-v") == 1 || index(t, "hexu-server-v") == 1 || index(t, "hexu-packages-v") == 1) ? 1 : 0
+    }
+    function norm_u64(s) {
+      sub(/^0+/, "", s)
+      if (s == "") s = "0"
+      if (length(s) > 20 || (length(s) == 20 && ("x" s) > "x18446744073709551615")) return ""
+      return s
+    }
+    function cmp_u64(x, y) {
+      if (length(x) != length(y)) return (length(x) > length(y)) ? 1 : -1
+      if (("x" x) == ("x" y)) return 0
+      return (("x" x) > ("x" y)) ? 1 : -1
+    }
     BEGIN {
-      ta = (index(a, "hexu-ui-v") == 1 || index(a, "hexu-server-v") == 1) ? 1 : 0
-      tb = (index(b, "hexu-ui-v") == 1 || index(b, "hexu-server-v") == 1) ? 1 : 0
-      if (ta != tb) exit (ta > tb ? 0 : 1)
+      if (a == "." || a == ".." || a !~ /^[A-Za-z0-9._-]+$/ || b == "." || b == ".." || b !~ /^[A-Za-z0-9._-]+$/) exit 1
       na = split(a, ia, /[^0-9]+/)
       nb = split(b, ib, /[^0-9]+/)
-      va = 0; for (i = 1; i <= na; i++) if (ia[i] != "") { va++; an[va] = ia[i] + 0 }
-      vb = 0; for (i = 1; i <= nb; i++) if (ib[i] != "") { vb++; bn[vb] = ib[i] + 0 }
+      va = 0
+      for (i = 1; i <= na; i++) if (ia[i] != "") {
+        n = norm_u64(ia[i]); if (n == "") exit 1; va++; an[va] = n
+      }
+      vb = 0
+      for (i = 1; i <= nb; i++) if (ib[i] != "") {
+        n = norm_u64(ib[i]); if (n == "") exit 1; vb++; bn[vb] = n
+      }
+      if (va == 0 || vb == 0) exit 1
+      ta = is_canonical(a)
+      tb = is_canonical(b)
+      if (ta != tb) exit (ta > tb ? 0 : 1)
       lim = (va < vb) ? va : vb
-      for (i = 1; i <= lim; i++) if (an[i] != bn[i]) exit (an[i] > bn[i] ? 0 : 1)
+      for (i = 1; i <= lim; i++) { d = cmp_u64(an[i], bn[i]); if (d != 0) exit (d > 0 ? 0 : 1) }
       exit (va > vb ? 0 : 1)
     }
   '

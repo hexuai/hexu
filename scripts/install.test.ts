@@ -994,3 +994,439 @@ test("install.sh + hexu install preserves an existing regular Paseo install byte
   assert.deepEqual(readFileSync(existingDb), origDb);
   assert.equal(existsSync(join(existingHome, ".paseo", "plugins")), false);
 });
+
+const SCRIPT_TEXT = readFileSync(SCRIPT, "utf8");
+const SCRIPT_PRELUDE = (() => {
+  const marker = '\ncli_latest="$(latest_tag_for "$CLI_REPO")"\n';
+  const idx = SCRIPT_TEXT.indexOf(marker);
+  assert.ok(idx > 0, "expected install.sh main entry point");
+  return SCRIPT_TEXT.slice(0, idx + 1);
+})();
+
+/** Executes a POSIX shell snippet with all install.sh helper functions loaded verbatim. */
+async function runInstallHelpers(
+  snippet: string,
+  opts: { linux?: boolean; env?: Record<string, string> } = {},
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const home = mkdtempSync(join(root, "helpers-"));
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    HOME: home,
+    HEXU_PREFIX: join(home, "prefix"),
+    HEXU_HOME: join(home, ".hexu"),
+    PASEO_HOME: join(home, ".paseo"),
+    HEXU_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    PATH: `${opts.linux ? `${join(root, "linux-bin")}:` : IS_MAC ? "" : `${join(root, "bin")}:`}${process.env.PATH}`,
+    ...opts.env,
+  };
+  const child = spawn("sh", [], { env, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.end(`${SCRIPT_PRELUDE}\n${snippet}\n`);
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+  const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  return { status, stdout, stderr };
+}
+
+test("canonical hexu-v* and hexu-packages-v* prefixes strictly outrank legacy v* tags", async () => {
+  const tagChecks = await runInstallHelpers(`
+assert_newer() {
+  if ! tag_is_newer "$1" "$2"; then
+    echo "expected $1 > $2" >&2
+    exit 1
+  fi
+  if tag_is_newer "$2" "$1"; then
+    echo "expected !($2 > $1)" >&2
+    exit 1
+  fi
+}
+assert_newer "hexu-v0.0.1" "v99.0.0"
+assert_newer "hexu-packages-v0.0.1" "v99.0.0"
+assert_newer "hexu-ui-v0.0.1" "v99.0.0-hexu-1"
+assert_newer "hexu-server-v0.0.1" "v99.0.0-hexu-1"
+assert_newer "hexu-v1.2.0" "hexu-v1.1.9"
+assert_newer "hexu-packages-v1.1.18-10" "hexu-packages-v1.1.18-2"
+echo ok
+`);
+  assert.equal(tagChecks.status, 0, tagChecks.stderr);
+  assert.equal(tagChecks.stdout.trim(), "ok");
+
+  for (const reverse of [false, true]) {
+    reset(true);
+    const cliFeed: ApiRelease[] = [
+      { tag_name: "v99.0.0", draft: false, prerelease: false, assets: [{ name: HEXU }] },
+      { tag_name: "hexu-v1.0.0", draft: false, prerelease: false, assets: [{ name: HEXU }] },
+    ];
+    const pkgFeed: ApiRelease[] = [
+      { tag_name: "v99.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-packages-v2.0.0-0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-packages-v2.0.0-01", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-packages-v1.1.18", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    ];
+    const uiFeed: ApiRelease[] = [
+      { tag_name: "v99.0.0-hexu-1", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-ui-v0.0.1", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    ];
+    const srvFeed: ApiRelease[] = [
+      { tag_name: "v99.0.0-hexu-1", draft: false, prerelease: false, assets: [{ name: SERVER }] },
+      { tag_name: "hexu-server-v0.0.1", draft: false, prerelease: false, assets: [{ name: SERVER }] },
+    ];
+    apiReleasesByRepo.set(CLI_REPO, reverse ? [...cliFeed].reverse() : cliFeed);
+    apiReleasesByRepo.set(PACKAGES_REPO, reverse ? [...pkgFeed].reverse() : pkgFeed);
+    apiReleasesByRepo.set(UI_REPO, reverse ? [...uiFeed].reverse() : uiFeed);
+    apiReleasesByRepo.set(SERVER_REPO, reverse ? [...srvFeed].reverse() : srvFeed);
+
+    const res = await runInstallHelpers(`
+printf 'cli=%s\\n' "$(api_release_with "$CLI_REPO" "${HEXU}" hexu)"
+printf 'pkg=%s\\n' "$(api_release_with "$PACKAGES_REPO" "${DMG}" packages)"
+printf 'ui=%s\\n' "$(api_release_with "$UI_REPO" "${DMG}" ui)"
+printf 'srv=%s\\n' "$(api_release_with "$SERVER_REPO" "${SERVER}" server)"
+`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(
+      res.stdout.trim(),
+      "cli=hexu-v1.0.0\npkg=hexu-packages-v1.1.18\nui=hexu-ui-v0.0.1\nsrv=hexu-server-v0.0.1",
+    );
+  }
+
+  // End-to-end: canonical hexu-v* and hexu-packages-v* beat legacy v* tags during install.
+  reset(true);
+  releaseIn(CLI_REPO, "v99.0.0", { [HEXU]: hexu("v99.0.0") });
+  releaseIn(CLI_REPO, "hexu-v1.0.0", { [HEXU]: hexu("hexu-v1.0.0") }, { makeLatest: false });
+  releaseIn(SERVER_REPO, "hexu-server-v0.23.2-1", { [SERVER]: "daemon" });
+  releaseIn(UI_REPO, "v99.0.0-hexu-1", { [DMG]: image("legacy-99") });
+  releaseIn(PACKAGES_REPO, "hexu-packages-v1.1.18", { [DMG]: image("pkg-1.1.18") }, { makeLatest: false });
+
+  const done = await install();
+  assert.equal(done.status, 0, done.output);
+  assert.equal(done.calls, "hexu-v1.0.0 install \n");
+  assert.equal(done.version, "pkg-1.1.18");
+  assert.equal(JSON.parse(done.record!).tag, "hexu-ui-v1.1.18");
+});
+
+test("exact u64 numeric comparison avoids float precision loss and rejects u64::MAX + 1 overflow", async () => {
+  const tagChecks = await runInstallHelpers(`
+# 2^53 + 1 vs 2^53, and u64::MAX vs u64::MAX - 1 (all collapse under IEEE-754 double).
+tag_is_newer "hexu-ui-v9007199254740993.0.0" "hexu-ui-v9007199254740992.0.0"
+! tag_is_newer "hexu-ui-v9007199254740992.0.0" "hexu-ui-v9007199254740993.0.0"
+tag_is_newer "hexu-ui-v18446744073709551615.0.0" "hexu-ui-v18446744073709551614.0.0"
+! tag_is_newer "hexu-ui-v18446744073709551614.0.0" "hexu-ui-v18446744073709551615.0.0"
+! tag_is_newer "hexu-ui-v18446744073709551615.0.0" "hexu-ui-v18446744073709551615.0.0"
+# Leading zeros normalize before the u64 bound check.
+tag_is_newer "hexu-ui-v00018446744073709551615.0.0" "hexu-ui-v18446744073709551614.0.0"
+# u64::MAX + 1 and wider numbers are rejected in both directions.
+! tag_is_newer "hexu-ui-v18446744073709551616.0.0" "hexu-ui-v1.0.0"
+! tag_is_newer "hexu-ui-v1.0.0" "hexu-ui-v18446744073709551616.0.0"
+! tag_is_newer "hexu-ui-v00018446744073709551616.0.0" "hexu-ui-v1.0.0"
+! tag_is_newer "hexu-ui-v999999999999999999999.0.0" "hexu-ui-v1.0.0"
+! tag_is_newer "hexu-ui-v" "hexu-ui-v1.0.0"
+echo ok
+`);
+  assert.equal(tagChecks.status, 0, tagChecks.stderr);
+  assert.equal(tagChecks.stdout.trim(), "ok");
+
+  for (const reverse of [false, true]) {
+    reset(true);
+    const uiMaxFeed: ApiRelease[] = [
+      { tag_name: "hexu-ui-v18446744073709551614.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-ui-v18446744073709551615.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-ui-v18446744073709551616.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-ui-v999999999999999999999.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    ];
+    const cliOverflowFeed: ApiRelease[] = [
+      { tag_name: "hexu-v18446744073709551616.0.0", draft: false, prerelease: false, assets: [{ name: HEXU }] },
+      { tag_name: "hexu-v1.2.3", draft: false, prerelease: false, assets: [{ name: HEXU }] },
+    ];
+    const pkgMaxFeed: ApiRelease[] = [
+      { tag_name: "hexu-packages-v18446744073709551614.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-packages-v18446744073709551615.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-packages-v18446744073709551616.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    ];
+    apiReleasesByRepo.set(UI_REPO, reverse ? [...uiMaxFeed].reverse() : uiMaxFeed);
+    apiReleasesByRepo.set(CLI_REPO, reverse ? [...cliOverflowFeed].reverse() : cliOverflowFeed);
+    apiReleasesByRepo.set(PACKAGES_REPO, reverse ? [...pkgMaxFeed].reverse() : pkgMaxFeed);
+
+    const res = await runInstallHelpers(`
+printf 'ui=%s\\n' "$(api_release_with "$UI_REPO" "${DMG}" ui)"
+printf 'cli=%s\\n' "$(api_release_with "$CLI_REPO" "${HEXU}" hexu)"
+printf 'pkg=%s\\n' "$(api_release_with "$PACKAGES_REPO" "${DMG}" packages)"
+`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(
+      res.stdout.trim(),
+      "ui=hexu-ui-v18446744073709551615.0.0\ncli=hexu-v1.2.3\npkg=hexu-packages-v18446744073709551615.0.0",
+    );
+  }
+
+  // End-to-end: install picks u64::MAX over u64::MAX - 1 and ignores u64::MAX + 1 overflow.
+  reset(true);
+  releaseIn(CLI_REPO, "hexu-v1.1.7", { [HEXU]: hexu("hexu-v1.1.7") });
+  releaseIn(SERVER_REPO, "hexu-server-v0.23.2-1", { [SERVER]: "daemon" });
+  releaseIn(UI_REPO, "hexu-ui-v18446744073709551614.0.0", { [DMG]: image("max-minus-1") }, { makeLatest: false });
+  releaseIn(UI_REPO, "hexu-ui-v18446744073709551615.0.0", { [DMG]: image("u64-max") }, { makeLatest: false });
+  releaseIn(UI_REPO, "hexu-ui-v18446744073709551616.0.0", { [DMG]: image("overflow") }, { makeLatest: false });
+
+  const done = await install();
+  assert.equal(done.status, 0, done.output);
+  assert.equal(done.version, "u64-max");
+  assert.equal(JSON.parse(done.record!).tag, "hexu-ui-v18446744073709551615.0.0");
+});
+
+test("equal-rank tie-breaking in api_release_with is feed-order-independent while tag_is_newer stays strict", async () => {
+  const strictChecks = await runInstallHelpers(`
+! tag_is_newer "hexu-ui-v01.0.0" "hexu-ui-v1.0.0"
+! tag_is_newer "hexu-ui-v1.0.0" "hexu-ui-v01.0.0"
+! tag_is_newer "hexu-ui-v1.0.0" "hexu-ui-v1.0.0"
+! tag_is_newer "hexu-ui-v1.0.0-A" "hexu-ui-v1.0.0-a"
+! tag_is_newer "hexu-ui-v1.0.0-a" "hexu-ui-v1.0.0-A"
+echo ok
+`);
+  assert.equal(strictChecks.status, 0, strictChecks.stderr);
+  assert.equal(strictChecks.stdout.trim(), "ok");
+
+  for (const reverse of [false, true]) {
+    reset(true);
+    const uiPair: ApiRelease[] = [
+      { tag_name: "hexu-ui-v1.0.0", draft: false, prerelease: false, assets: [{ name: "hexu-ui-linux-x64" }] },
+      { tag_name: "hexu-ui-v01.0.0", draft: false, prerelease: false, assets: [{ name: "hexu-ui-linux-x64" }] },
+    ];
+    const uiAsciiPair: ApiRelease[] = [
+      { tag_name: "hexu-ui-v1.0.0-a", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-ui-v1.0.0-A", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    ];
+    const srvPair: ApiRelease[] = [
+      { tag_name: "hexu-server-v1.2.0", draft: false, prerelease: false, assets: [{ name: SERVER }] },
+      { tag_name: "hexu-server-v01.2.0", draft: false, prerelease: false, assets: [{ name: SERVER }] },
+    ];
+    const cliPair: ApiRelease[] = [
+      { tag_name: "hexu-v1.0.0", draft: false, prerelease: false, assets: [{ name: HEXU }] },
+      { tag_name: "hexu-v01.0.0", draft: false, prerelease: false, assets: [{ name: HEXU }] },
+    ];
+    const pkgPair: ApiRelease[] = [
+      { tag_name: "hexu-packages-v1.1.18", draft: false, prerelease: false, assets: [{ name: DMG }] },
+      { tag_name: "hexu-packages-v01.1.18", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    ];
+    apiReleasesByRepo.set(UI_REPO, reverse ? [...uiPair, ...uiAsciiPair].reverse() : [...uiPair, ...uiAsciiPair]);
+    apiReleasesByRepo.set(SERVER_REPO, reverse ? [...srvPair].reverse() : srvPair);
+    apiReleasesByRepo.set(CLI_REPO, reverse ? [...cliPair].reverse() : cliPair);
+    apiReleasesByRepo.set(PACKAGES_REPO, reverse ? [...pkgPair].reverse() : pkgPair);
+
+    const res = await runInstallHelpers(`
+printf 'ui=%s\\n' "$(api_release_with "$UI_REPO" hexu-ui-linux-x64 ui)"
+printf 'ui_ascii=%s\\n' "$(api_release_with "$UI_REPO" "${DMG}" ui)"
+printf 'srv=%s\\n' "$(api_release_with "$SERVER_REPO" "${SERVER}" server)"
+printf 'cli=%s\\n' "$(api_release_with "$CLI_REPO" "${HEXU}" hexu)"
+printf 'pkg=%s\\n' "$(api_release_with "$PACKAGES_REPO" "${DMG}" packages)"
+`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(
+      res.stdout.trim(),
+      "ui=hexu-ui-v01.0.0\nui_ascii=hexu-ui-v1.0.0-A\nsrv=hexu-server-v01.2.0\ncli=hexu-v01.0.0\npkg=hexu-packages-v01.1.18",
+    );
+  }
+
+  // End-to-end on Linux: equal-rank api_release_with winner hexu-ui-v01.0.0 does not overwrite installed hexu-ui-v1.0.0.
+  if (!IS_MAC) {
+    reset(true);
+    const linuxHexu = `#!/bin/sh
+mkdir -p "$HEXU_PREFIX/opt/hexu/current" "$HEXU_PREFIX/bin"
+printf '#!/bin/sh\\necho hexu-ui-existing-1.0.0\\n' > "$HEXU_PREFIX/opt/hexu/current/hexu-ui"
+chmod 755 "$HEXU_PREFIX/opt/hexu/current/hexu-ui"
+printf 'hexu-ui-v1.0.0\\n' > "$HEXU_PREFIX/opt/hexu/current/.hexu-ui-tag"
+ln -sfn "$HEXU_PREFIX/opt/hexu/current/hexu-ui" "$HEXU_PREFIX/bin/hexu-ui"
+`;
+    releaseIn(CLI_REPO, "hexu-v1.1.7", { "hexu-linux-x64": linuxHexu });
+    releaseIn(UI_REPO, "hexu-ui-v1.0.0", { "hexu-ui-linux-x64": "#!/bin/sh\necho new-1.0.0\n" });
+    releaseIn(UI_REPO, "hexu-ui-v01.0.0", { "hexu-ui-linux-x64": "#!/bin/sh\necho new-01.0.0\n" }, { makeLatest: false });
+
+    const done = await install({ linux: true, existing: "none" });
+    assert.equal(done.status, 0, done.output);
+    assert.equal(
+      readFileSync(join(done.prefix, "opt", "hexu", "current", ".hexu-ui-tag"), "utf8").trim(),
+      "hexu-ui-v1.0.0",
+    );
+    assert.equal(
+      execFileSync(join(done.prefix, "bin", "hexu-ui"), ["--version"], { encoding: "utf8" }).trim(),
+      "hexu-ui-existing-1.0.0",
+    );
+  }
+});
+
+test("rejects unsafe tags in latest_tag_for, api_release_with, and tag_is_newer", async () => {
+  // 1. Direct case-guard coverage in latest_tag_for (exact raw redirect payloads, independent of curl URL normalization).
+  const rawLatest = await runInstallHelpers(`
+check_latest() {
+  raw_tag="$1"
+  expected="$2"
+  fetch_url() { printf '%s/hexuai/hexu-cli/releases/tag/%s' "$github_base" "$raw_tag"; }
+  got="$(latest_tag_for "$CLI_REPO")"
+  if [ "$got" != "$expected" ]; then
+    printf 'latest_tag_for(%s): got %s, expected %s\\n' "$raw_tag" "$got" "$expected" >&2
+    exit 1
+  fi
+}
+check_latest '' ''
+check_latest '.' ''
+check_latest '..' ''
+check_latest 'hexu-v1.0.0 evil' ''
+check_latest 'hexu-v1.0.0;id' ''
+check_latest 'hexu-v1.0.0$(id)' ''
+check_latest 'hexu-v1.0.0\`id\`' ''
+check_latest 'hexu-v1.0.0|cat' ''
+check_latest 'hexu-v1.0.0&bg' ''
+check_latest 'v1/../../etc' ''
+check_latest 'hexu-v1.0.0/sub' ''
+check_latest 'hexu-v1.2.3-1' 'hexu-v1.2.3-1'
+echo ok
+`);
+  assert.equal(rawLatest.status, 0, rawLatest.stderr);
+  assert.equal(rawLatest.stdout.trim(), "ok");
+
+  // 2. Live HTTP 302 redirects through curl in latest_tag_for.
+  for (const unsafeTag of [".", "..", "hexu-v1.0.0;id", "hexu-v1.0.0$(id)", "hexu-v1.0.0|cat", "v1/../../etc"]) {
+    reset();
+    latestByRepo.set(CLI_REPO, unsafeTag);
+    const res = await runInstallHelpers('printf "<%s>\\n" "$(latest_tag_for "$CLI_REPO")"');
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), "<>", `expected HTTP redirect for ${unsafeTag} to be rejected`);
+  }
+  reset();
+  latestByRepo.set(CLI_REPO, "hexu-v1.2.3");
+  const safeRedirect = await runInstallHelpers('latest_tag_for "$CLI_REPO"');
+  assert.equal(safeRedirect.status, 0, safeRedirect.stderr);
+  assert.equal(safeRedirect.stdout.trim(), "hexu-v1.2.3");
+
+  // 3. api_release_with rejects unsafe tags (even with higher versions) and picks only safe tags.
+  reset(true);
+  const unsafeUiEntries: ApiRelease[] = [
+    { tag_name: ".", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    { tag_name: "..", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    { tag_name: "hexu-ui-v9.9.9 evil", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    { tag_name: "hexu-ui-v9.9.9;touch", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    { tag_name: "hexu-ui-v9.9.9$(id)", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    { tag_name: "hexu-ui-v9.9.9`id`", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    { tag_name: "hexu-ui-v9.9.9|cat", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    { tag_name: "hexu-ui-v9.9.9/../../etc", draft: false, prerelease: false, assets: [{ name: DMG }] },
+    { tag_name: "v9.9.9/evil", draft: false, prerelease: false, assets: [{ name: DMG }] },
+  ];
+  apiReleasesByRepo.set(UI_REPO, unsafeUiEntries);
+  const onlyUnsafe = await runInstallHelpers(`printf '<%s>\\n' "$(api_release_with "$UI_REPO" "${DMG}" ui)"`);
+  assert.equal(onlyUnsafe.status, 0, onlyUnsafe.stderr);
+  assert.equal(onlyUnsafe.stdout.trim(), "<>");
+
+  apiReleasesByRepo.set(UI_REPO, [
+    ...unsafeUiEntries,
+    { tag_name: "hexu-ui-v1.0.0", draft: false, prerelease: false, assets: [{ name: DMG }] },
+  ]);
+  const withSafe = await runInstallHelpers(`api_release_with "$UI_REPO" "${DMG}" ui`);
+  assert.equal(withSafe.status, 0, withSafe.stderr);
+  assert.equal(withSafe.stdout.trim(), "hexu-ui-v1.0.0");
+
+  // 4. tag_is_newer rejects unsafe tags in either operand.
+  const unsafeCompare = await runInstallHelpers(`
+for bad in '.' '..' 'hexu-ui-v9.9.9 evil' 'hexu-ui-v9.9.9;id' 'hexu-ui-v9.9.9$(id)' 'hexu-ui-v9.9.9/../../etc'; do
+  ! tag_is_newer "$bad" "hexu-ui-v1.0.0"
+  ! tag_is_newer "hexu-ui-v9.9.9" "$bad"
+done
+echo ok
+`);
+  assert.equal(unsafeCompare.status, 0, unsafeCompare.stderr);
+  assert.equal(unsafeCompare.stdout.trim(), "ok");
+});
+
+test("desktop package inventory routes to PACKAGES_REPO while non-inventory assets route to UI_REPO", {
+  timeout: 15_000,
+}, async () => {
+  const desktopPackages = [
+    "hexu-ui-linux-x64.AppImage",
+    "hexu-ui-linux-x64.flatpak",
+    "hexu-ui-macos.dmg",
+  ];
+
+  for (const pkgAsset of desktopPackages) {
+    // Equal version in PACKAGES_REPO and UI_REPO prefers PACKAGES_REPO.
+    reset(true);
+    releaseIn(PACKAGES_REPO, "hexu-packages-v1.1.18", { [pkgAsset]: `pkg-${pkgAsset}` }, { makeLatest: false });
+    releaseIn(UI_REPO, "hexu-ui-v1.1.18", { [pkgAsset]: `ui-${pkgAsset}` });
+
+    let res = await runInstallHelpers(`
+tag="$(package_release_with "${pkgAsset}")"
+src="$(package_source "$tag" "${pkgAsset}")"
+printf '%s|%s\\n' "$tag" "$src"
+`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), "hexu-ui-v1.1.18|hexuai/hexu hexu-packages-v1.1.18");
+
+    // Newer UI_REPO release is not shadowed by an older PACKAGES_REPO release.
+    reset(true);
+    releaseIn(PACKAGES_REPO, "hexu-packages-v1.1.18", { [pkgAsset]: `pkg-${pkgAsset}` }, { makeLatest: false });
+    releaseIn(UI_REPO, "hexu-ui-v1.1.19", { [pkgAsset]: `ui-newer-${pkgAsset}` });
+
+    res = await runInstallHelpers(`
+tag="$(package_release_with "${pkgAsset}")"
+src="$(package_source "$tag" "${pkgAsset}")"
+printf '%s|%s\\n' "$tag" "$src"
+`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), "hexu-ui-v1.1.19|hexuai/hexu-ui hexu-ui-v1.1.19");
+
+    // Missing in PACKAGES_REPO (404) falls back to UI_REPO.
+    reset(true);
+    releaseIn(UI_REPO, "hexu-ui-v1.1.17", { [pkgAsset]: `ui-old-${pkgAsset}` });
+    res = await runInstallHelpers(`package_source "hexu-ui-v1.1.17" "${pkgAsset}"`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), "hexuai/hexu-ui hexu-ui-v1.1.17");
+
+    // Legacy v* tags skip PACKAGES_REPO directly (even when PACKAGES_REPO fails with 500).
+    broken = `${PACKAGES_REPO}/`;
+    releaseIn(UI_REPO, "v0.23.0-hexu-12", { [pkgAsset]: `ui-legacy-${pkgAsset}` });
+    res = await runInstallHelpers(`package_source "v0.23.0-hexu-12" "${pkgAsset}"`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), "hexuai/hexu-ui v0.23.0-hexu-12");
+  }
+
+  // Transient HTTP 500 on PACKAGES_REPO aborts without silently falling back to UI_REPO (run concurrently).
+  reset(true);
+  releaseIn(
+    UI_REPO,
+    "hexu-ui-v1.1.17",
+    Object.fromEntries(desktopPackages.map((pkgAsset) => [pkgAsset, `ui-old-${pkgAsset}`])),
+  );
+  broken = `${PACKAGES_REPO}/releases/download/hexu-packages-v1.1.17/`;
+  const transientResults = await Promise.all(
+    desktopPackages.map(async (pkgAsset) => ({
+      pkgAsset,
+      res: await runInstallHelpers(`package_source "hexu-ui-v1.1.17" "${pkgAsset}"`),
+    })),
+  );
+  for (const { pkgAsset, res } of transientResults) {
+    assert.equal(res.status, 1, `expected HTTP 500 on PACKAGES_REPO to abort for ${pkgAsset}`);
+    assert.match(res.stderr, /HTTP 500/);
+  }
+
+  // Non-inventory standalone UI binary ignores PACKAGES_REPO completely and routes to UI_REPO.
+  if (!IS_MAC) {
+    reset(true);
+    const cli = `#!/bin/sh\necho "hexu-v1.1.7 $1" >> "$HEXU_PREFIX/calls"\nmkdir -p "$HEXU_PREFIX/opt/hexu/current"\n`;
+    releaseIn(CLI_REPO, "hexu-v1.1.7", { "hexu-linux-x64": cli });
+    releaseIn(
+      PACKAGES_REPO,
+      "hexu-packages-v9.9.9",
+      { "hexu-ui-linux-x64": "#!/bin/sh\necho wrong-packages-repo\n" },
+      { makeLatest: false },
+    );
+    releaseIn(UI_REPO, "hexu-ui-v1.0.1", { "hexu-ui-linux-x64": "#!/bin/sh\necho ui-repo-1.0.1\n" });
+
+    const done = await install({ linux: true, existing: "none" });
+    assert.equal(done.status, 0, done.output);
+    assert.equal(
+      readFileSync(join(done.prefix, "opt", "hexu", "current", ".hexu-ui-tag"), "utf8").trim(),
+      "hexu-ui-v1.0.1",
+    );
+    assert.equal(
+      execFileSync(join(done.prefix, "bin", "hexu-ui"), ["--version"], { encoding: "utf8" }).trim(),
+      "ui-repo-1.0.1",
+    );
+  }
+});

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PaseoApi } from "./context";
-import type { SpydrStateSnapshot } from "../shared/contracts";
+import { spydrList, type SpydrStateSnapshot } from "../shared/contracts";
 import { UiBridge } from "./actions";
 import { buildManagerAgentTools, buildManagerSystemPrompt } from "./agent-tools";
 import { buildContextSnapshot } from "./context";
@@ -364,9 +364,10 @@ describe("paseo-manager Spydr awareness and control", () => {
       ],
     });
 
-    const res = await listSpydrAction(paseo, bridge);
+    const res = spydrList.output.parse(await listSpydrAction(paseo, bridge));
     expect(res.ok).toBe(true);
     expect(res.uiConnected).toBe(false);
+    expect(res.updatedAt).toBeNull();
     expect(res.fallbackAgents).toHaveLength(1);
     expect(res.fallbackAgents[0].agentId).toBe("a-spy-1");
   });
@@ -381,8 +382,11 @@ describe("paseo-manager Spydr awareness and control", () => {
       ],
     });
 
-    const awaiting = await listSpydrAction(paseo, bridge, { status: "awaiting_approval" });
+    const awaiting = spydrList.output.parse(
+      await listSpydrAction(paseo, bridge, { status: "awaiting_approval" }),
+    );
     expect(awaiting.ok).toBe(true);
+    expect(awaiting.updatedAt).toBe(bridge.getUiStateUpdatedAt());
     expect(awaiting.runs.map((r) => r.id)).toEqual([10]);
 
     const bySubtask = await listSpydrAction(paseo, bridge, {
@@ -665,5 +669,344 @@ describe("paseo-manager Spydr awareness and control", () => {
     const fallbackRes = await listSpydrAction(fallbackPaseo, fallbackBridge);
     expect(fallbackRes.ok).toBe(true);
     expect(fallbackRes.fallbackAgents.map((a) => a.agentId)).toEqual(["agent-hive-1"]);
+  });
+
+  test("listSpydrAction scrubs workspace-scoped fields on ambiguous and not_found workspace filters", async () => {
+    const bridge = seedBridge(
+      sampleSpydrSnapshot({
+        activeRunId: 1,
+        selectedTaskId: 3,
+        draft: {
+          title: "Private hexu draft",
+          description: "Do not leak across workspaces",
+          workspaceId: "ws-hexu",
+          depth: 2,
+          forceSplit: false,
+        },
+      }),
+    );
+    const paseo = createFakePaseo({
+      workspaces: [
+        { id: "ws-hexu", name: "hexu", projectDisplayName: "hexu", workspaceDirectory: "/repo/hexu" },
+        { id: "ws-hexu-2", name: "hexu-ui", projectDisplayName: "hexu", workspaceDirectory: "/repo/hexu-ui" },
+        { id: "ws-docs", name: "docs-site", projectDisplayName: "Docs", workspaceDirectory: "/repo/docs" },
+      ],
+      agents: [
+        {
+          id: "agent-hive-hexu",
+          title: "Hive worker: hexu task",
+          workspaceId: "ws-hexu",
+          status: "running",
+          provider: "codex",
+        },
+        {
+          id: "agent-hive-docs",
+          title: "Hive worker: docs task",
+          workspaceId: "ws-docs",
+          status: "running",
+          provider: "claude",
+        },
+      ],
+    });
+
+    const ambiguous = spydrList.output.parse(
+      await listSpydrAction(paseo, bridge, { workspace: "hex" }),
+    );
+    expect(ambiguous.ok).toBe(false);
+    expect(ambiguous.workspace).toBeNull();
+    expect(ambiguous.ambiguousWorkspaces).toHaveLength(2);
+    expect(ambiguous.runs).toEqual([]);
+    expect(ambiguous.fallbackAgents).toEqual([]);
+    expect(ambiguous.activeRunId).toBeNull();
+    expect(ambiguous.selectedTaskId).toBeNull();
+    expect(ambiguous.draft).toBeNull();
+    expect(ambiguous.summary.totalRuns).toBe(0);
+    expect(ambiguous.updatedAt).toBe(bridge.getUiStateUpdatedAt());
+
+    const notFound = spydrList.output.parse(
+      await listSpydrAction(paseo, bridge, { workspaceId: "ws-nonexistent" }),
+    );
+    expect(notFound.ok).toBe(false);
+    expect(notFound.workspace).toBeNull();
+    expect(notFound.ambiguousWorkspaces).toEqual([]);
+    expect(notFound.runs).toEqual([]);
+    expect(notFound.fallbackAgents).toEqual([]);
+    expect(notFound.activeRunId).toBeNull();
+    expect(notFound.selectedTaskId).toBeNull();
+    expect(notFound.draft).toBeNull();
+    expect(notFound.summary.totalRuns).toBe(0);
+
+    // Without live UI snapshot, ambiguous/not_found still never leak fallback agents.
+    const disconnectedBridge = new UiBridge();
+    const ambigOffline = spydrList.output.parse(
+      await listSpydrAction(paseo, disconnectedBridge, { workspace: "hex" }),
+    );
+    expect(ambigOffline.ok).toBe(false);
+    expect(ambigOffline.fallbackAgents).toEqual([]);
+    expect(ambigOffline.updatedAt).toBeNull();
+  });
+
+  test("listSpydrAction scopes activeRunId, selectedTaskId, draft, summary, and fallbackAgents to resolved workspace", async () => {
+    const bridge = seedBridge(
+      sampleSpydrSnapshot({
+        activeRunId: 1,
+        selectedTaskId: 3,
+        draft: {
+          title: "Hexu draft only",
+          description: "Scoped to ws-hexu",
+          workspaceId: "ws-hexu",
+          depth: null,
+          forceSplit: false,
+        },
+      }),
+    );
+    const paseo = createFakePaseo({
+      agents: [
+        {
+          id: "agent-hive-hexu",
+          title: "Hive worker: hexu",
+          workspaceId: "ws-hexu",
+          status: "running",
+          provider: "codex",
+        },
+        {
+          id: "agent-hive-docs",
+          title: "Hive worker: docs",
+          workspaceId: "ws-docs",
+          status: "running",
+          provider: "claude",
+        },
+        {
+          id: "agent-hive-unscoped",
+          title: "Hive worker: no workspace",
+          workspaceId: null,
+          status: "running",
+          provider: "claude",
+        },
+      ],
+    });
+
+    const docsRes = spydrList.output.parse(
+      await listSpydrAction(paseo, bridge, { workspace: "docs" }),
+    );
+    expect(docsRes.ok).toBe(true);
+    expect(docsRes.workspace?.id).toBe("ws-docs");
+    expect(docsRes.runs.map((r) => r.id)).toEqual([10]);
+    expect(docsRes.activeRunId).toBeNull();
+    expect(docsRes.selectedTaskId).toBeNull();
+    expect(docsRes.draft).toBeNull();
+    expect(docsRes.fallbackAgents.map((a) => a.agentId)).toEqual(["agent-hive-docs"]);
+    expect(docsRes.summary).toMatchObject({
+      totalRuns: 1,
+      activeRuns: 0,
+      awaitingApprovalCount: 1,
+      failedRuns: 0,
+      totalTasks: 1,
+    });
+
+    const hexuRes = spydrList.output.parse(
+      await listSpydrAction(paseo, bridge, { workspaceId: "ws-hexu" }),
+    );
+    expect(hexuRes.ok).toBe(true);
+    expect(hexuRes.runs.map((r) => r.id)).toEqual([1, 20]);
+    expect(hexuRes.activeRunId).toBe(1);
+    expect(hexuRes.selectedTaskId).toBe(3);
+    expect(hexuRes.draft?.workspaceId).toBe("ws-hexu");
+    expect(hexuRes.fallbackAgents.map((a) => a.agentId)).toEqual(["agent-hive-hexu"]);
+
+    // Querying for another workspace's title within ws-hexu never returns cross-workspace runs.
+    const crossQuery = spydrList.output.parse(
+      await listSpydrAction(paseo, bridge, {
+        workspaceId: "ws-hexu",
+        query: "Write release checklist",
+      }),
+    );
+    expect(crossQuery.ok).toBe(true);
+    expect(crossQuery.runs).toEqual([]);
+  });
+
+  test("Hive read projection and actions enforce caller-visible workspaces and handle stale or empty lists", async () => {
+    const staleSnapshot = sampleSpydrSnapshot({
+      activeRunId: 10,
+      selectedTaskId: 10,
+      awaitingApprovalCount: 1,
+      activeCallCount: 1,
+      totalRunCount: 4,
+      totalTaskCount: 6,
+      draft: {
+        title: "Out-of-scope docs draft",
+        description: "Must not leak when ws-docs is unlisted",
+        workspaceId: "ws-docs",
+        depth: null,
+        forceSplit: false,
+      },
+      runs: [
+        ...sampleSpydrSnapshot().runs,
+        {
+          id: 30,
+          title: "Unattributed stale run",
+          description: "Missing workspaceId",
+          workspaceId: null,
+          workspaceName: null,
+          cwd: null,
+          status: "working",
+          paused: false,
+          taskCount: 1,
+          counts: { needsYou: 0, atWork: 1, failed: 0, waiting: 0, done: 0 },
+          error: null,
+          failedChat: null,
+          hasResult: false,
+          resultPreview: null,
+          began: 1700000300,
+          ended: null,
+          activeCallCount: 1,
+          queuedCallCount: 0,
+          tasks: [],
+        },
+      ],
+    });
+    const bridge = seedBridge(staleSnapshot);
+
+    // 1. Subset workspace list: only ws-hexu is visible (ws-docs and null are out of scope).
+    const subsetPaseo = createFakePaseo({
+      workspaces: [
+        { id: "ws-hexu", name: "hexu", projectDisplayName: "hexu", workspaceDirectory: "/repo/hexu" },
+      ],
+      agents: [
+        { id: "a-hexu", title: "Hive worker: hexu", workspaceId: "ws-hexu", status: "running", provider: "codex" },
+        { id: "a-docs", title: "Hive worker: docs", workspaceId: "ws-docs", status: "running", provider: "codex" },
+        { id: "a-null", title: "Hive worker: orphan", workspaceId: null, status: "running", provider: "codex" },
+      ],
+    });
+
+    const subsetList = spydrList.output.parse(await listSpydrAction(subsetPaseo, bridge));
+    expect(subsetList.ok).toBe(true);
+    expect(subsetList.runs.map((r) => r.id)).toEqual([1, 20]);
+    expect(subsetList.fallbackAgents.map((a) => a.agentId)).toEqual(["a-hexu"]);
+    expect(subsetList.activeRunId).toBeNull();
+    expect(subsetList.selectedTaskId).toBeNull();
+    expect(subsetList.draft).toBeNull();
+    expect(subsetList.summary).toMatchObject({
+      totalRuns: 2,
+      activeRuns: 1,
+      awaitingApprovalCount: 0,
+      failedRuns: 1,
+      activeCallCount: 1,
+      totalTasks: 4,
+    });
+
+    // Context snapshot enforces the same caller-visible workspace boundary.
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    const snap = await buildContextSnapshot(
+      { paseo: subsetPaseo, host: { id: "local", label: "Local" } as never, store, bridge },
+      { includeSortie: false, includeSchedules: false, includeTerminals: false },
+    );
+    const snapSummary = snap.summary as Record<string, number>;
+    expect(snapSummary.hiveRunCount).toBe(2);
+    expect(snapSummary.hiveAwaitingApprovalCount).toBe(0);
+    const snapHive = snap.hive as {
+      activeRunId: number | null;
+      selectedTaskId: number | null;
+      runs: Array<{ id: number }>;
+      fallbackAgents: Array<{ agentId: string }>;
+    };
+    expect(snapHive.runs.map((r) => r.id)).toEqual([1, 20]);
+    expect(snapHive.fallbackAgents.map((a) => a.agentId)).toEqual(["a-hexu"]);
+    expect(snapHive.activeRunId).toBeNull();
+    expect(snapHive.selectedTaskId).toBeNull();
+
+    // Actions cannot auto-target or focus runs in invisible workspaces.
+    const blockedApprove = await spydrActionHandler(subsetPaseo, bridge, {
+      action: "approve_run",
+      confirm: true,
+    });
+    expect(blockedApprove.ok).toBe(false);
+    const blockedFocus = await spydrActionHandler(subsetPaseo, bridge, {
+      action: "focus_task",
+      taskId: 10,
+    });
+    expect(blockedFocus.ok).toBe(false);
+    expect(bridge.pendingCount()).toBe(0);
+
+    // 2. Empty workspace list: fails closed with zero unrelated/stale runs or fallback agents.
+    const emptyWsPaseo = createFakePaseo({
+      workspaces: [],
+      agents: [
+        { id: "a-hexu", title: "Hive worker: hexu", workspaceId: "ws-hexu", status: "running", provider: "codex" },
+      ],
+    });
+    const emptyWsList = spydrList.output.parse(await listSpydrAction(emptyWsPaseo, bridge));
+    expect(emptyWsList.ok).toBe(true);
+    expect(emptyWsList.runs).toEqual([]);
+    expect(emptyWsList.fallbackAgents).toEqual([]);
+    expect(emptyWsList.activeRunId).toBeNull();
+    expect(emptyWsList.selectedTaskId).toBeNull();
+    expect(emptyWsList.draft).toBeNull();
+    expect(emptyWsList.summary).toMatchObject({
+      totalRuns: 0,
+      activeRuns: 0,
+      awaitingApprovalCount: 0,
+      activeCallCount: 0,
+      totalTasks: 0,
+    });
+
+    const emptyWsFiltered = spydrList.output.parse(
+      await listSpydrAction(emptyWsPaseo, bridge, { workspace: "hexu" }),
+    );
+    expect(emptyWsFiltered.ok).toBe(false);
+    expect(emptyWsFiltered.runs).toEqual([]);
+    expect(emptyWsFiltered.fallbackAgents).toEqual([]);
+    expect(emptyWsFiltered.activeRunId).toBeNull();
+    expect(emptyWsFiltered.selectedTaskId).toBeNull();
+    expect(emptyWsFiltered.draft).toBeNull();
+
+    const emptyWsOffline = spydrList.output.parse(
+      await listSpydrAction(emptyWsPaseo, new UiBridge()),
+    );
+    expect(emptyWsOffline.ok).toBe(true);
+    expect(emptyWsOffline.uiConnected).toBe(false);
+    expect(emptyWsOffline.fallbackAgents).toEqual([]);
+
+    // 3. Empty runs list with stale counters/selection in UI snapshot does not leak stale metadata.
+    const staleEmptyRunsBridge = seedBridge(
+      sampleSpydrSnapshot({
+        runs: [],
+        activeRunId: 1,
+        selectedTaskId: 3,
+        totalRunCount: 3,
+        totalTaskCount: 5,
+        awaitingApprovalCount: 1,
+        activeCallCount: 2,
+        queuedCallCount: 1,
+        draft: {
+          title: "Stale deleted workspace draft",
+          description: "Deleted workspace",
+          workspaceId: "ws-deleted",
+          depth: null,
+          forceSplit: false,
+        },
+      }),
+    );
+    const staleEmptyRes = spydrList.output.parse(
+      await listSpydrAction(createFakePaseo(), staleEmptyRunsBridge),
+    );
+    expect(staleEmptyRes.ok).toBe(true);
+    expect(staleEmptyRes.runs).toEqual([]);
+    expect(staleEmptyRes.activeRunId).toBeNull();
+    expect(staleEmptyRes.selectedTaskId).toBeNull();
+    expect(staleEmptyRes.draft).toBeNull();
+    expect(staleEmptyRes.summary).toEqual({
+      totalRuns: 0,
+      activeRuns: 0,
+      awaitingApprovalCount: 0,
+      pausedRuns: 0,
+      failedRuns: 0,
+      closedRuns: 0,
+      activeCallCount: 0,
+      queuedCallCount: 0,
+      totalTasks: 0,
+    });
+    expect(staleEmptyRes.message).toContain("(0 total runs)");
   });
 });

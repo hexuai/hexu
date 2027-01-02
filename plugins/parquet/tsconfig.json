@@ -8,10 +8,17 @@
     "types": ["node"],
     "typeRoots": ["../../../hexu-paseo/node_modules/@types"],
     "paths": {
+      "@getpaseo/plugin": [
+        "../../../hexu-paseo/packages/plugin/src/index.ts"
+      ],
       "@getpaseo/plugin/server": [
         "../../../hexu-paseo/packages/plugin/src/server/index.ts"
+      ],
+      "zod": [
+        "../../../hexu-paseo/node_modules/zod/index.d.ts"
       ]
     }
   },
-  "include": ["index.server.ts", "server/*.ts"]
+  "include": ["index.server.ts", "server/*.ts", "shared/*.ts"],
+  "exclude": ["**/*.test.ts"]
 }

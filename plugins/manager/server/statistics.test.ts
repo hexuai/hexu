@@ -6,7 +6,28 @@ import { join } from "node:path";
 import { statisticsResult } from "../shared/surface";
 import { UiBridge } from "./actions";
 import { buildManagerAgentTools } from "./agent-tools";
-import { queryStatistics, resolveHexuUiStateDir } from "./statistics";
+import {
+  computeRowDollars,
+  HOUR_CACHE_MULT,
+  isCostUnavailable,
+  isValidRates,
+  MODEL_ALIASES,
+  PRICE_MAKERS,
+  PRICE_RESELLERS,
+  PRICE_STEPS,
+  priceRow,
+  queryStatistics,
+  resolveHexuUiStateDir,
+  roundUsd,
+  SEARCH_USD,
+  selectTierRates,
+  sizeClass,
+  thresholdForSizeClass,
+  US_ONLY_MULT,
+  type ModelPrice,
+  type Rates,
+  type RowCostInput,
+} from "./statistics";
 import { ManagerStore } from "./store";
 
 const SLOT_SECS = 900;
@@ -459,5 +480,234 @@ describe("queryStatistics", () => {
       if (previous === undefined) delete process.env.HEXU_HOME;
       else process.env.HEXU_HOME = previous;
     }
+  });
+});
+
+describe("core usage tiers parity", () => {
+  test("matches hexu-core tiers constants, size_class boundaries, tier selection, and rounding", () => {
+    expect([...PRICE_STEPS]).toEqual([32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000]);
+    expect(HOUR_CACHE_MULT).toBe(2.0);
+    expect(US_ONLY_MULT).toBe(1.1);
+    expect(SEARCH_USD).toBe(0.01);
+    expect(MODEL_ALIASES).toEqual({ "gemini-4-helium": "gemini-helium" });
+    expect(PRICE_MAKERS).toHaveLength(14);
+    expect(PRICE_RESELLERS).toEqual(["opencode", "opencode-go", "openrouter"]);
+
+    expect(sizeClass(0)).toBe(0);
+    expect(thresholdForSizeClass(0)).toBeNull();
+    PRICE_STEPS.forEach((threshold, idx) => {
+      expect(sizeClass(threshold - 1)).toBe(idx);
+      expect(sizeClass(threshold)).toBe(idx);
+      expect(sizeClass(threshold + 1)).toBe(idx + 1);
+      expect(thresholdForSizeClass(idx + 1)).toBe(threshold);
+    });
+    expect(sizeClass(Number.MAX_SAFE_INTEGER)).toBe(PRICE_STEPS.length);
+    expect(thresholdForSizeClass(8)).toBeNull();
+    expect(thresholdForSizeClass(255)).toBeNull();
+    expect(thresholdForSizeClass(-1)).toBeNull();
+
+    const base: Rates = { input: 0.1, output: 0.5 };
+    const t100: Rates = { input: 0.5, output: 2.5 };
+    const t200: Rates = { input: 1.0, output: 5.0, cache_read: 0.1, cache_write: 1.25 };
+    // Unsorted tiers must resolve identically to ascending-sorted reverse scan.
+    const unsortedTiers = [
+      { size: 200_000, rates: t200 },
+      { size: 100_000, rates: t100 },
+    ];
+    expect(selectTierRates(base, unsortedTiers, sizeClass(0))).toEqual(base);
+    expect(selectTierRates(base, unsortedTiers, sizeClass(100_000))).toEqual(base);
+    expect(selectTierRates(base, unsortedTiers, sizeClass(100_001))).toEqual(t100);
+    expect(selectTierRates(base, unsortedTiers, sizeClass(200_000))).toEqual(t100);
+    expect(selectTierRates(base, unsortedTiers, sizeClass(200_001))).toEqual(t200);
+    expect(selectTierRates(base, unsortedTiers, 8)).toEqual(base);
+    expect(selectTierRates(base, unsortedTiers, 255)).toEqual(base);
+
+    // Duplicate thresholds break ties toward the later entry.
+    const dup = [
+      { size: 100_000, rates: base },
+      { size: 100_000, rates: t100 },
+    ];
+    expect(selectTierRates(base, dup, sizeClass(100_001))).toEqual(t100);
+
+    // Microdollar rounding matches Core round_usd_microdollars and canonicalizes -0.0.
+    expect(roundUsd(0.1 + 0.2)).toBe(0.3);
+    expect(roundUsd(0.000_000_5)).toBe(0.000_001);
+    expect(roundUsd(0.000_001_5)).toBe(0.000_002);
+    expect(Object.is(roundUsd(-0.000_000_5), 0)).toBe(true);
+    expect(Object.is(roundUsd(-0), 0)).toBe(true);
+    expect(roundUsd(-0.000_001_5)).toBe(-0.000_001);
+    expect(roundUsd(-0.000_001_6)).toBe(-0.000_002);
+  });
+
+  test("matches hexu-core price_row across Anthropic, non-Anthropic, tiered, free, fallback, and invalid rates", () => {
+    const emptyRow: RowCostInput = {
+      input: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cacheWriteHour: 0,
+      output: 0,
+      searches: 0,
+      reported: 0,
+      requests: 1,
+      sizeClass: 0,
+      usOnly: false,
+    };
+
+    const opus: ModelPrice = {
+      base: { input: 5.0, output: 25.0, cache_read: 0.5, cache_write: 6.25 },
+      tiers: [],
+      isAnthropic: true,
+    };
+    const opusRow: RowCostInput = {
+      ...emptyRow,
+      input: 1_000_000,
+      cacheRead: 1_000_000,
+      cacheWrite: 1_000_000,
+      cacheWriteHour: 1_000_000,
+      output: 1_000_000,
+      searches: 100,
+      requests: 10,
+      usOnly: true,
+    };
+    const usRes = priceRow(opus, opusRow);
+    expect(usRes.status).toBe("priced");
+    expect(usRes.unpricedRequests).toBe(0);
+    expect(roundUsd(usRes.totalUsd)).toBe(52.425);
+    expect(roundUsd(usRes.savedUsd)).toBe(-1.925);
+
+    const globalRes = priceRow(opus, { ...opusRow, usOnly: false });
+    expect(roundUsd(globalRes.totalUsd)).toBe(47.75);
+    expect(roundUsd(globalRes.savedUsd)).toBe(-1.75);
+
+    // Non-Anthropic ignores usOnly, searches, and 2x hour cache multiplier.
+    const nonAnthropic: ModelPrice = {
+      base: { input: 2.0, output: 4.0, cache_write: 3.0 },
+      tiers: [],
+      isAnthropic: false,
+    };
+    const naRes = priceRow(nonAnthropic, {
+      ...emptyRow,
+      input: 1_000_000,
+      cacheRead: 1_000_000,
+      cacheWrite: 1_000_000,
+      cacheWriteHour: 1_000_000,
+      output: 1_000_000,
+      searches: 50,
+      usOnly: true,
+    });
+    expect(naRes.status).toBe("priced");
+    expect(roundUsd(naRes.totalUsd)).toBe(14.0);
+    expect(roundUsd(naRes.savedUsd)).toBe(-2.0);
+
+    // Tiered Haiku exact boundary: 100_000 -> base ($0.60), 100_001 -> tier ($3.00).
+    const haiku: ModelPrice = {
+      base: { input: 0.1, output: 0.5 },
+      tiers: [{ size: 100_000, rates: { input: 0.5, output: 2.5 } }],
+      isAnthropic: true,
+    };
+    const haikuUsage: RowCostInput = {
+      ...emptyRow,
+      input: 1_000_000,
+      output: 1_000_000,
+      requests: 2,
+    };
+    expect(roundUsd(priceRow(haiku, { ...haikuUsage, sizeClass: sizeClass(100_000) }).totalUsd)).toBe(0.6);
+    expect(roundUsd(priceRow(haiku, { ...haikuUsage, sizeClass: sizeClass(100_001) }).totalUsd)).toBe(3.0);
+
+    // Explicit $0/$0 free model is priced, not unpriced.
+    const freeModel: ModelPrice = {
+      base: { input: 0, output: 0 },
+      tiers: [],
+      isAnthropic: false,
+    };
+    const freeRes = priceRow(freeModel, { ...emptyRow, input: 10_000, output: 5_000, requests: 7 });
+    expect(freeRes.status).toBe("priced");
+    expect(freeRes.unpricedRequests).toBe(0);
+    expect(roundUsd(freeRes.totalUsd)).toBe(0);
+
+    // Unpriced with reported microdollars -> reported_fallback; with 0 -> unpriced.
+    const repRes = priceRow(null, { ...emptyRow, requests: 3, reported: 2_500_000 });
+    expect(repRes).toEqual({ status: "reported_fallback", totalUsd: 2.5, savedUsd: 0, unpricedRequests: 0 });
+    expect(isCostUnavailable(0, 0, 1)).toBe(false);
+
+    const unpricedRes = priceRow(null, { ...emptyRow, requests: 7, reported: 0 });
+    expect(unpricedRes).toEqual({ status: "unpriced", totalUsd: 0, savedUsd: 0, unpricedRequests: 7 });
+    expect(isCostUnavailable(7, 0, 0)).toBe(true);
+    expect(isCostUnavailable(7, 1, 0)).toBe(false);
+
+    // Invalid (negative / NaN / Infinity) rates fail closed to reported_fallback or unpriced.
+    for (const badRates of [
+      { input: -1.0, output: 1.0 },
+      { input: Number.NaN, output: 1.0 },
+      { input: 1.0, output: 1.0, cache_read: Number.POSITIVE_INFINITY },
+    ] as Rates[]) {
+      expect(isValidRates(badRates)).toBe(false);
+      const badModel: ModelPrice = { base: badRates, tiers: [], isAnthropic: false };
+      expect(computeRowDollars(badModel, emptyRow)).toBeNull();
+      expect(priceRow(badModel, { ...emptyRow, reported: 2_500_000 }).status).toBe("reported_fallback");
+      expect(priceRow(badModel, { ...emptyRow, requests: 7, reported: 0 }).status).toBe("unpriced");
+    }
+
+    // End-to-end queryStatistics rejects negative list prices and handles prototype keys safely.
+    const stateDir = makeTempDir("manager-stats-bad-price-");
+    const dbPath = join(stateDir, "statistics.db");
+    writeFileSync(
+      join(stateDir, "model-prices.json"),
+      JSON.stringify({
+        date: "2026-12-29",
+        vendors: {
+          anthropic: {
+            models: {
+              "bad-negative": { cost: { input: -5.0, output: 10.0 } },
+              "bad-tier": {
+                cost: {
+                  input: 1.0,
+                  output: 2.0,
+                  tiers: [{ input: -2.0, output: 4.0, tier: { type: "context", size: 100_000 } }],
+                },
+              },
+            },
+          },
+        },
+      }),
+      "utf8",
+    );
+    const db = new Database(dbPath, { create: true });
+    db.exec(`
+      CREATE TABLE contexts (
+        id INTEGER PRIMARY KEY, provider TEXT NOT NULL, vendor TEXT NOT NULL, model TEXT NOT NULL,
+        effort TEXT NOT NULL, session TEXT NOT NULL, subagent TEXT NOT NULL, folder TEXT NOT NULL,
+        fast INTEGER NOT NULL, us_only INTEGER NOT NULL
+      );
+      CREATE TABLE usage (
+        slot INTEGER NOT NULL, context INTEGER NOT NULL, size_class INTEGER NOT NULL,
+        input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+        cache_write_hour INTEGER NOT NULL, output INTEGER NOT NULL, reasoning INTEGER NOT NULL,
+        requests INTEGER NOT NULL, searches INTEGER NOT NULL, reported INTEGER NOT NULL,
+        added INTEGER NOT NULL, removed INTEGER NOT NULL, edits INTEGER NOT NULL,
+        PRIMARY KEY (slot, context, size_class)
+      ) WITHOUT ROWID;
+    `);
+    const slotNow = Math.floor(NOW_SEC / SLOT_SECS);
+    const insCtx = db.prepare("INSERT INTO contexts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    insCtx.run(1, "claude", "anthropic", "bad-negative", "high", "s1", "", "/p", 0, 0);
+    insCtx.run(2, "claude", "anthropic", "bad-tier", "high", "s1", "", "/p", 0, 0);
+    insCtx.run(3, "claude", "toString", "constructor", "high", "s1", "", "/p", 0, 0);
+    insCtx.run(4, "claude", "anthropic", "-20251101", "high", "s1", "", "/p", 0, 0);
+    const insUsage = db.prepare("INSERT INTO usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    insUsage.run(slotNow, 1, 0, 1_000_000, 0, 0, 0, 1_000_000, 0, 4, 0, 0, 0, 0, 0);
+    insUsage.run(slotNow, 2, 2, 1_000_000, 0, 0, 0, 1_000_000, 0, 3, 0, 1_500_000, 0, 0, 0);
+    insUsage.run(slotNow, 3, 0, 100_000, 0, 0, 0, 50_000, 0, 2, 0, 0, 0, 0, 0);
+    insUsage.run(slotNow, 4, 0, 100_000, 0, 0, 0, 50_000, 0, 1, 0, 0, 0, 0, 0);
+    db.close();
+
+    const res = queryStatistics({ range: "all", groupBy: "model" }, { stateDir, now: NOW_MS });
+    expect(res.ok).toBe(true);
+    expect(res.groups.find((g) => g.key === "bad-negative")!.cost.estimatedUsd).toBe("unavailable");
+    expect(res.groups.find((g) => g.key === "bad-negative")!.cost.unpricedRequests).toBe(4);
+    expect(res.groups.find((g) => g.key === "bad-tier")!.cost.estimatedUsd).toBe(1.5);
+    expect(res.groups.find((g) => g.key === "bad-tier")!.cost.unpricedRequests).toBe(0);
+    expect(res.groups.find((g) => g.key === "constructor")!.cost.estimatedUsd).toBe("unavailable");
+    expect(res.groups.find((g) => g.key === "-20251101")!.cost.estimatedUsd).toBe("unavailable");
   });
 });

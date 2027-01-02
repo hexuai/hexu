@@ -8,6 +8,7 @@ import { resolveHexuUiStateDir } from "./statistics";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
+// Matches hexu-core/crates/hexu-model-api/src/benchmark_rules.rs.
 export const CACHE_VERSION = 1;
 export const BENCHMARKS_FILE = "model-benchmarks.json";
 export const MODELS_DEV_URL = "https://models.dev/models.json";
@@ -19,6 +20,14 @@ export const DOWNLOAD_TIMEOUT_MS = 20_000;
 export const MODEL_ALIASES: Readonly<Record<string, string>> = {
   "gemini-4-helium": "gemini-helium",
 };
+
+export const BENCHMARK_NAME_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ["Terminal-Bench-Science", "Terminal-Bench-Science"],
+  ["Terminal-Bench Science", "Terminal-Bench-Science"],
+  ["Terminal Bench", "Terminal-Bench"],
+  ["Terminal-Bench", "Terminal-Bench"],
+  ["GDPval-AA", "GDPval-AA"],
+];
 
 export const SOURCE_PRIORITY: Readonly<Record<string, number>> = {
   artificial_analysis_api: 4,
@@ -171,13 +180,31 @@ export function withoutModelSuffix(model: string): string {
   return base;
 }
 
+export function resolveModelAlias(model: string): string {
+  return Object.hasOwn(MODEL_ALIASES, model) ? MODEL_ALIASES[model]! : model;
+}
+
 export function normalizeModelKey(raw: string): string {
   const trimmed = raw.trim();
   const slashIdx = trimmed.lastIndexOf("/");
   const bare = slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
   const base = withoutModelSuffix(bare);
   const key = base.toLowerCase().replace(/[. _]/g, "-");
-  return MODEL_ALIASES[key] ?? key;
+  return resolveModelAlias(key);
+}
+
+export function sourcePriority(sourceKind: string): number {
+  return Object.hasOwn(SOURCE_PRIORITY, sourceKind) ? SOURCE_PRIORITY[sourceKind]! : 0;
+}
+
+export function compareBenchmarkObservations(
+  a: Pick<BenchmarkEntry, "sourceKind" | "score">,
+  b: Pick<BenchmarkEntry, "sourceKind" | "score">,
+): number {
+  const prioDiff = sourcePriority(a.sourceKind) - sourcePriority(b.sourceKind);
+  if (prioDiff !== 0) return prioDiff;
+  if (a.score === b.score) return 0;
+  return a.score > b.score ? 1 : -1;
 }
 
 function nonEmpty(value: unknown): string | null {
@@ -204,13 +231,7 @@ export function canonicalizeBenchmark(
 ): { name: string; version: string | null } {
   const collapsed = rawName.replace(/\s+/g, " ").trim();
   const version = normalizeVersion(rawVersion);
-  for (const [alias, name] of [
-    ["Terminal-Bench-Science", "Terminal-Bench-Science"],
-    ["Terminal-Bench Science", "Terminal-Bench-Science"],
-    ["Terminal Bench", "Terminal-Bench"],
-    ["Terminal-Bench", "Terminal-Bench"],
-    ["GDPval-AA", "GDPval-AA"],
-  ]) {
+  for (const [alias, name] of BENCHMARK_NAME_ALIASES) {
     if (collapsed === alias) return { name, version };
     if (!collapsed.startsWith(alias + " ")) continue;
     const suffix = collapsed.slice(alias.length + 1);
@@ -253,12 +274,74 @@ export function extractEffort(variant: string | null | undefined): string | null
   return null;
 }
 
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  switch (month) {
+    case 1:
+    case 3:
+    case 5:
+    case 7:
+    case 8:
+    case 10:
+    case 12:
+      return 31;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    case 2:
+      return isLeapYear(year) ? 29 : 28;
+    default:
+      return 0;
+  }
+}
+
+export function parseIsoDateDays(date: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const day = Number(date.slice(8, 10));
+  if (month < 1 || month > 12) return null;
+  if (day < 1 || day > daysInMonth(year, month)) return null;
+  const y = year - (month <= 2 ? 1 : 0);
+  const era = Math.floor(y / 400);
+  const yoe = y - era * 400;
+  const doy = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5) + day - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146_097 + doe - 719_468;
+}
+
+export function isValidIsoDate(date: string): boolean {
+  return parseIsoDateDays(date) !== null;
+}
+
 export function isCacheStale(date: string, nowMs: number = Date.now()): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return true;
-  const parsed = Date.parse(`${date}T00:00:00Z`);
-  if (!Number.isFinite(parsed)) return true;
-  const ageDays = (nowMs - parsed) / (24 * 60 * 60 * 1000);
-  return ageDays >= MAX_AGE_DAYS;
+  if (!Number.isFinite(nowMs)) return true;
+  const cachedDays = parseIsoDateDays(date);
+  if (cachedDays === null) return true;
+  const todayDays = Math.floor(nowMs / 86_400_000);
+  return todayDays - cachedDays >= MAX_AGE_DAYS;
+}
+
+export function isRetryCooldownActive(
+  nowMs: number,
+  lastAttemptMs: number | undefined,
+): boolean {
+  if (lastAttemptMs === undefined) return false;
+  if (!Number.isFinite(nowMs) || !Number.isFinite(lastAttemptMs)) return true;
+  return nowMs - lastAttemptMs < RETRY_COOLDOWN_MS;
+}
+
+export function isRefreshDue(
+  date: string,
+  nowMs: number = Date.now(),
+  lastAttemptMs?: number,
+): boolean {
+  return isCacheStale(date, nowMs) && !isRetryCooldownActive(nowMs, lastAttemptMs);
 }
 
 function todayDateString(nowMs: number = Date.now()): string {
@@ -312,7 +395,7 @@ export function parseModelsDevJson(
         costPerTask: null,
         sourceKind: "models_dev",
         source: nonEmpty(bench.source) ?? MODELS_DEV_URL,
-        date: typeof bench.date === "string" && z.iso.date().safeParse(bench.date).success ? bench.date : null,
+        date: typeof bench.date === "string" && isValidIsoDate(bench.date) ? bench.date : null,
       });
     }
     if (entries.length === 0) continue;
@@ -496,8 +579,7 @@ export async function loadOrRefreshBenchmarks(
     ? disk
     : memoryCache;
   const stale = cached ? isCacheStale(cached.date, nowMs) : true;
-  const cooldownActive =
-    lastAttempt !== undefined && nowMs - lastAttempt < RETRY_COOLDOWN_MS;
+  const cooldownActive = isRetryCooldownActive(nowMs, lastAttempt);
 
   let warning: string | null = null;
   let active = cached;
@@ -600,12 +682,7 @@ function matchQuota(
 function bestEntryForSort(entries: readonly BenchmarkEntry[]): BenchmarkEntry | null {
   let best: BenchmarkEntry | null = null;
   for (const entry of entries) {
-    if (!best) {
-      best = entry;
-      continue;
-    }
-    const prioDiff = (SOURCE_PRIORITY[entry.sourceKind] ?? 0) - (SOURCE_PRIORITY[best.sourceKind] ?? 0);
-    if (prioDiff > 0 || (prioDiff === 0 && entry.score > best.score)) {
+    if (!best || compareBenchmarkObservations(entry, best) > 0) {
       best = entry;
     }
   }

@@ -1045,6 +1045,7 @@ export const spydrList = defineRpc({
     draft: spydrDraftSchema.nullable(),
     runs: z.array(spydrRunSummarySchema),
     fallbackAgents: z.array(agentTargetSummarySchema).default([]),
+    updatedAt: z.string().nullable().optional().default(null),
     message: z.string(),
   }),
 });

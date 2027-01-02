@@ -3,6 +3,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { Forge, diffLines, repositories, revisionKey } from "./server/forge";
 import { Store } from "./server/store";
+import { FORGE_SUMMARY_DESCRIPTION, managerSummary } from "./shared/contracts";
 
 const provider = z.enum(["github", "gitlab"]);
 const project = z.string().min(1).max(512);
@@ -131,6 +132,71 @@ export default function contribute(server: PluginServerContext) {
     if (input.verdict !== "approve" && !input.body) throw new Error("Enter a review summary.");
     await api.submit(input.number, revision, input.verdict, input.body);
     return { ok: true as const };
+  });
+  server.handle(managerSummary, () => {
+    try {
+      const githubAuthConfigured = Boolean(process.env.HEXU_FORGE_GITHUB_TOKEN?.trim());
+      const gitlabAuthConfigured = Boolean(process.env.HEXU_FORGE_GITLAB_TOKEN?.trim());
+      const allProjects = (["github", "gitlab"] as const).flatMap((entryProvider) =>
+        configured[entryProvider].map((entryProject) => ({
+          provider: entryProvider,
+          project: entryProject,
+        })),
+      );
+      const localReviews = store.summarize();
+      const warnings: string[] = [];
+      if (configured.github.length > 0 && !githubAuthConfigured) {
+        warnings.push("GitHub projects are configured without daemon authentication.");
+      }
+      if (configured.gitlab.length > 0 && !gitlabAuthConfigured) {
+        warnings.push("GitLab projects are configured without daemon authentication.");
+      }
+      if (localReviews.unreadableCount > 0) {
+        warnings.push(`${localReviews.unreadableCount} local review state file(s) could not be read.`);
+      }
+      if (localReviews.truncated) {
+        warnings.push("Local review state summary reached the 500-file scan cap.");
+      }
+      return {
+        version: 1 as const,
+        id: "forge" as const,
+        description: FORGE_SUMMARY_DESCRIPTION,
+        status: "ok" as const,
+        dataAt: new Date().toISOString(),
+        summary: {
+          configuredProjectCount: allProjects.length,
+          providers: {
+            github: {
+              projectCount: configured.github.length,
+              authConfigured: githubAuthConfigured,
+              ready: configured.github.length > 0 && githubAuthConfigured,
+            },
+            gitlab: {
+              projectCount: configured.gitlab.length,
+              authConfigured: gitlabAuthConfigured,
+              ready: configured.gitlab.length > 0 && gitlabAuthConfigured,
+            },
+          },
+          projects: allProjects.slice(0, 25),
+          localReviews: {
+            trackedCount: localReviews.trackedCount,
+            viewedFileCount: localReviews.viewedFileCount,
+            linkedSessionCount: localReviews.linkedSessionCount,
+            unreadableCount: localReviews.unreadableCount,
+          },
+        },
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
+    } catch {
+      return {
+        version: 1 as const,
+        id: "forge" as const,
+        description: FORGE_SUMMARY_DESCRIPTION,
+        status: "unavailable" as const,
+        dataAt: null,
+        reason: "Unable to read local Forge review state.",
+      };
+    }
   });
   return () => {};
 }

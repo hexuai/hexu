@@ -5,7 +5,7 @@
 
 <div align="center">
 
-**[Website](https://hexu.ai/)** · **[Docs](docs/README.md)** · **[Quickstart](#quickstart)** · **[Architecture](docs/architecture.md)** · **[Development](docs/development.md)**
+**[Website](https://hexu.ai/)** · **[Docs](docs/README.md)** · **[Quickstart](#quickstart)** · **[Plugins](#plugins)** · **[Architecture](docs/architecture.md)** · **[Development](docs/development.md)**
 
 [![hexu-ui](https://img.shields.io/github/v/release/hexuai/hexu-ui?label=hexu-ui&filter=hexu-ui-v*&sort=date)](https://github.com/hexuai/hexu-ui/releases) [![hexu CLI](https://img.shields.io/github/v/release/hexuai/hexu-cli?label=hexu%20CLI&filter=hexu-v*&sort=date&color=2b7a78)](https://github.com/hexuai/hexu-cli/releases) [![hexu-server](https://img.shields.io/github/v/release/hexuai/hexu-server?label=hexu-server&filter=hexu-server-v*&sort=date&color=bd5200)](https://github.com/hexuai/hexu-server/releases) [![hexu-ui CI](https://img.shields.io/github/actions/workflow/status/hexuai/hexu-ui/ci.yml?branch=main&label=hexu-ui%20CI)](https://github.com/hexuai/hexu-ui/actions/workflows/ci.yml?query=branch%3Amain)
 
@@ -55,6 +55,14 @@ Keep `hexu-server` running across reboots:
 
 See [Architecture](docs/architecture.md) for the process model, backend boundary, and wire transport.
 
+## Plugins
+
+Author plugins once for **Hexu** (`hexu-ui` + `hexu-server`) and **upstream Paseo** (desktop, mobile, and web), or target **DSH**, **Headless Manager**, and experimental **WASM ABI v1** hosts.
+
+- **Manifest metadata:** Ship [`paseo-plugin.json`](docs/guides/external-plugins.md#repository-layout) for two-way Hexu and upstream Paseo compatibility (stock Paseo ignores additive Hexu fields such as `managerSummary`, `managerActions`, and `wasm`), or `hexu-plugin.json` for Hexu-only packages; if both files exist, they must match identically or discovery fails closed. Follow the [metadata quality checklist](docs/guides/writing-plugins.md#plugin-metadata-quality-checklist) (`id`, `requirements.paseo`, verified `media`, explicit RPC `permissions`, and `context.paseo`).
+- **Authoring and examples:** Follow [Write and ship a plugin](docs/guides/writing-plugins.md), [Recipe: Adding a plugin](docs/cookbook/adding-a-plugin.md), and the [plugin examples gallery](examples/plugins/README.md) across Native Hexu, Paseo React Native, Dual-Client, DSH, Headless Manager, and WASM ABI v1 adapters.
+- **Contracts and community registry:** Check the [plugin interface](docs/reference/plugin-interface.md), [read-only summary contract](docs/reference/plugin-summaries.md), and [repository installation guide](docs/guides/external-plugins.md). Submit audited community plugins to [`hexuai/hexu-plugins`](https://github.com/hexuai/hexu-plugins).
+
 ## Performance
 
 Measured on a 4-core Linux VM, 3 alternating rounds, 1200x800 Xvfb ([methodology](docs/performance/performance-hexu-ui.md#full-stack-comparison-electron-ui-vs-hexu-ui-sortie-vm)):
@@ -76,6 +84,7 @@ TP3 binary wire framing reduces full-session payload by 97.9% (377,452 B JSON to
 | [Migration guide](docs/migration.md) | Upgrade from Paseo or TurboPaseo to standalone Hexu with zero data loss and rollback safety. |
 | [Architecture](docs/architecture.md) | Gateway and backend process model, transports, and repository ownership. |
 | [Development](docs/development.md) | Building from source with `gust` + `sortie`, test commands, and CI/releases. |
+| [Writing plugins](docs/guides/writing-plugins.md) | Cross-host plugin authoring for Hexu, upstream Paseo, DSH, Headless Manager, and WASM ABI v1. |
 | [Glossary](docs/glossary.md) | Authoritative naming across `hexu`, `hexu-ui`, `hexu-server`, `hexu-installer`, and `hexu-paseo`. |
 | [Roadmap](docs/roadmap.md) | Planned milestones across UI, Computer Use, and the gateway. |
 | [Release tracks](docs/releases/releases.md) | Independent CLI, UI, and server releases. |

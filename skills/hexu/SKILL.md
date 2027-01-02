@@ -1,9 +1,13 @@
 ---
 name: hexu
-description: Hexu reference for managing the native daemon, hosts, projects, workspaces, workspace scripts, agents, terminals, plugins, local skills, schedules, and heartbeats with Paseo compatibility.
+description: hexu reference for managing the native daemon, hosts, projects, workspaces, workspace scripts, agents, terminals, plugins, local skills, schedules, and heartbeats with legacy `paseo` compatibility.
 ---
 
-Hexu is a native daemon (`hexu-server`), desktop client (`hexu-ui`), and launcher CLI (`hexu`), wire- and home-compatible with Paseo. Control hosts through MCP tools, `hexu`, or `paseo`.
+Always write the product name `hexu` in lowercase, even in headings and at the start of sentences.
+
+hexu is a native daemon (`hexu-server`), desktop client (`hexu-ui`), and launcher CLI (`hexu`), wire- and home-compatible with the legacy daemon. Control hosts through MCP tools, `hexu`, or `paseo`.
+
+This skill owns general CLI use and agent delegation. Coordination: **hexu-board**. Manager operations: **hexu-manager**. Daemon plugin SDK: **hexu-plugin**. Native rendering: **hexu-ui-plugin**.
 
 ## Connected hosts
 
@@ -193,9 +197,9 @@ hexu plugins sync
 
 Attached subagents start with a durable subscription, including across hosts. `send_agent_prompt` never changes subscriptions and returns `subscribed: true | false`; use `subscribe_agent` or `unsubscribe_agent` to change that. Finish your turn and wait for notifications; never poll.
 
-## CLI semantics and Paseo compatibility
+## CLI semantics and legacy compatibility
 
-Hexu's home `~/.hexu/server/paseo` and `~/.paseo` are one folder. Hexu keeps Paseo CLI semantics:
+hexu home `~/.hexu/server/paseo` and `~/.paseo` are one folder. hexu keeps `paseo` CLI semantics:
 
 ```bash
 hexu status --json

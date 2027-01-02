@@ -4,13 +4,17 @@ description: Form a committee of two high-reasoning agents to step back, find th
 user-invocable: true
 ---
 
-Two agents from contrasting profiles, with fresh context, plan a solution in parallel. Input: user request, conversation, and skill arguments.
+Always write the product name `hexu` in lowercase, even in headings and at the start of sentences.
 
-Read the **hexu** skill (else **paseo**). Before creating members, call `list_profiles` and read every profile's `notes`.
+Two contrasting profiles plan in parallel with fresh context. Input: user request, conversation, and skill arguments.
+
+Committee planning lives here. CLI and delegation: **hexu** (else **paseo**). Coordination: **hexu-board**. Manager ops: **hexu-manager**. Daemon plugin SDK: **hexu-plugin**. Native rendering: **hexu-ui-plugin**. One second opinion: **hexu-advisor**. Task transfer: **hexu-handoff**.
+
+Read **hexu** (else **paseo**). Before creating members, call `list_profiles` and read every profile's `notes`.
 
 ## Members
 
-Use profiles the user names. Else pick two with different reasoning styles, from different provider families when possible:
+Use named profiles. Else pick two with different reasoning styles, from different provider families when possible:
 
 - one whose `notes` fit planning, research, or root-cause analysis
 - one contrasting high-reasoning profile

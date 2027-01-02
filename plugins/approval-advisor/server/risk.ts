@@ -1,10 +1,12 @@
+import { riskLevels } from "../shared/risk";
+
+export { riskLevels };
+
 interface RequestDetails {
   kind?: string;
   detail?: { type: string };
   mcp?: unknown;
 }
-
-export const riskLevels = ["elevated", "review", "unknown"] as const;
 
 export function classifyRisk(request: RequestDetails): {
   risk: (typeof riskLevels)[number];

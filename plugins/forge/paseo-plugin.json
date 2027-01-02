@@ -3,5 +3,9 @@
   "name": "Forge",
   "description": "Review GitHub pull requests and GitLab merge requests.",
   "media": ["assets/screenshot-inbox.png"],
+  "managerSummary": {
+    "id": "forge",
+    "description": "Configured Forge GitHub/GitLab projects, auth readiness, and local review progress."
+  },
   "requirements": { "paseo": ">=0.23.0" }
 }

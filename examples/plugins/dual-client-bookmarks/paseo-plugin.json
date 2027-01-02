@@ -3,5 +3,9 @@
   "name": "Shared Bookmarks",
   "description": "Save links from either hexu or Paseo.",
   "requirements": { "paseo": ">=0.22.4" },
-  "managerActions": { "bookmarks.list": { "effect": "read" } }
+  "managerActions": {
+    "bookmarks.list": { "description": "List saved bookmarks.", "effect": "read" },
+    "bookmarks.add": { "description": "Save a bookmark with a title and HTTP or HTTPS URL.", "effect": "change" },
+    "bookmarks.remove": { "description": "Remove a saved bookmark by ID.", "effect": "change" }
+  }
 }

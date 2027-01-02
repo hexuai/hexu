@@ -9,9 +9,9 @@
   },
   "managerActions": {
     "get_status": { "description": "Read target, driver, private desktop and takeover status.", "effect": "read" },
-    "set_target": { "description": "Choose the computer agents use, globally, per workspace or per agent." },
-    "set_config": { "description": "Change Computer Use settings." },
-    "control": { "description": "Start or stop the driver, private desktop or optional TailRemote host; take or return control." },
+    "set_target": { "description": "Choose the computer agents use, globally, per workspace or per agent.", "effect": "change" },
+    "set_config": { "description": "Change Computer Use settings.", "effect": "change" },
+    "control": { "description": "Start or stop the driver, private desktop or optional TailRemote host; take or return control.", "effect": "change" },
     "capture_preview": { "hidden": true },
     "send_input": { "hidden": true }
   },

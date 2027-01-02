@@ -3,6 +3,8 @@ import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/serv
 import { z } from "zod";
 import { Service } from "./server/service";
 import { Store } from "./server/store";
+import { buildAgentFreezeSummary } from "./server/summary";
+import { managerSummary } from "./shared/contracts";
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const one = z.object({ agentId: id }).strict();
@@ -30,6 +32,12 @@ export default function contribute(server: PluginServerContext) {
   server.handle(defineRpc({ name: "agent_freeze.dashboard", input: none, output }), async (_, ctx) => ({
     ...(await service.dashboard(ctx.paseo)),
   }));
+  server.handle(managerSummary, () =>
+    buildAgentFreezeSummary(server.dataDir, {
+      watcherCount: service.subscriberCount,
+      probeCapabilities: () => service.capabilities(),
+    }),
+  );
   server.handle(watch, ({ agentId }, ctx) => {
     let revision = 0;
     const update = () => {

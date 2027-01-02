@@ -296,6 +296,19 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     tags: ["git", "worktrees", "branch", "diff", "merge", "isolation"],
   },
   {
+    id: "connectors",
+    title: "Connectors",
+    category: "system",
+    settingsSection: "connectors",
+    pingTarget: "settings.connectors",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "connectors",
+    cli: null,
+    shortcut: null,
+    summary: "Open Settings → Connectors to manage integrations. Users complete sign-in and credential setup there.",
+    tags: ["connectors", "integrations", "oauth", "mcp"],
+  },
+  {
     id: "plugins-management",
     title: "Plugins (Enable, Disable, Reload)",
     category: "system",
@@ -427,12 +440,12 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     category: "sortie",
     settingsSection: "plugins",
     pingTarget: "settings.plugin.sortie",
-    configPath: "~/.paseo/plugins/sortie",
+    configPath: null,
     configKey: "plugins.sortie.enabled",
     cli: "sortie ls | sortie profiles | sortie run -d --keep --no-hold shell | sortie sync | sortie exec | sortie cp | sortie rm",
     shortcut: "Explorer -> Sortie tab (or Composer Sortie pill)",
     summary:
-      "Launch and manage Sortie remote/ephemeral VMs for heavy builds, cargo test, and benchmarks: sync code into a fresh dir with sortie sync, run with sortie exec, copy artifacts with sortie cp, always clean up with sortie rm.",
+      "Install the standalone Sortie plugin for the desktop panel. Use the Sortie CLI for remote builds, tests and benchmarks.",
     tags: ["sortie", "vm", "sessions", "launch", "profiles", "sync", "exec", "rm", "benchmark", "cargo"],
   },
   {
@@ -446,7 +459,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: "Toggle right Explorer panel in top bar",
     summary:
-      "manager_views_action explorer opens Files, Changes, Disk, Processes (Resources), Subagents, Tasks, Board, Memory, Sortie sessions and Computer Use (CUA).",
+      "manager_views_action explorer opens Files, Changes, Disk, Processes (Resources), Subagents, Tasks, Board, Memory, Computer Use (CUA) and, when installed, Sortie sessions.",
     tags: ["explorer", "files", "changes", "diff", "disk", "processes", "subagents", "board", "memory", "tasks", "sortie", "cua"],
   },
   {

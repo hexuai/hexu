@@ -84,3 +84,21 @@ export const listPendingVisualAsk = defineRpc({
     pending: z.array(visualAskPendingRequestSchema),
   }),
 });
+
+export const VISUAL_ASK_SUMMARY_DESCRIPTION =
+  "Visual Ask connected UI subscribers and pending visual prompt queue counts.";
+
+export const managerSummary = defineRpc({
+  name: "manager.summary",
+  input: z.object({}).default({}),
+  output: z.object({
+    version: z.literal(1),
+    id: z.literal("visual-ask"),
+    description: z.string(),
+    status: z.enum(["ok", "unavailable"]),
+    dataAt: z.string().nullable(),
+    summary: z.record(z.string(), z.unknown()).optional(),
+    warnings: z.array(z.string()).optional(),
+    reason: z.string().optional(),
+  }),
+});

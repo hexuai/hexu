@@ -149,8 +149,12 @@ export const startTerminal = defineRpc({
   output: z.object({ title: z.string(), error: failure.nullable() }),
 });
 
+export const SORTIE_SUMMARY_DESCRIPTION =
+  "Sortie VM session counts by machine, backend, and profile.";
+
 export const managerSummary = defineRpc({
   name: "manager.summary",
+  permissions: ["daemon.manage"],
   input: z.object({}).default({}),
   output: z.object({
     version: z.literal(1),

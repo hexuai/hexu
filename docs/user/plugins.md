@@ -23,7 +23,7 @@ See [Git sources, manifests and Manager actions](../guides/external-plugins.md#s
 - [`sortie`](../../plugins/sortie/README.md) (enabled if `sortie` on `PATH`) Remote Sortie VM sessions, live CPU/RAM/disk/net stats, saved logs, sync/shell
 - [`visual-ask`](../../plugins/visual-ask/README.md) (enabled) Interactive native visual widgets for coding agents
 - [`parquet`](../../plugins/parquet/README.md) (disabled) Local Parquet event recorder for DuckDB/Polars/Spark (stores full transcripts)
-- [`shared-board`](../../plugins/shared-board/README.md) (disabled) EXPERIMENTAL & POTENTIALLY DANGEROUS. Share untrusted workspace or project text by Tailcat ID
+- [`shared-board`](../../plugins/shared-board/README.md) opens in the desktop Board tab. The native helper shares untrusted text over Tailcat after explicit consent.
 - [`subscriptions`](../guides/hexu-ui.md#subscriptions) (enabled) Multi-account quota tracking, failover, and per-agent account switching
 - [`alias`](../guides/hexu-ui.md#plugin-controls) (enabled) Custom `/slash` command shortcuts
 - [`cleanup`](../guides/hexu-ui.md#resources-and-cleanup) (enabled) Idle subagent, workspace, and worktree cleanup
@@ -32,4 +32,8 @@ See [Git sources, manifests and Manager actions](../guides/external-plugins.md#s
 
 ## Authoring plugins
 
-[Build a plugin](../cookbook/adding-a-plugin.md) with [`index.hexu.tsx`, typed settings and Manager actions](../guides/writing-plugins.md).
+Plugins packaged with `paseo-plugin.json` and `index.client.tsx` (or dual `index.hexu.tsx` + `index.client.tsx`) work across both Hexu and upstream Paseo clients, while native `index.hexu.tsx`, DSH, headless `managerActions`, and experimental WASM ABI v1 plugins run on Hexu hosts. See [Hexu and the Paseo backend](../reference/paseo-compatibility.md#plugins-cli-and-storage) for host boundaries.
+
+- [Recipe: Adding a plugin](../cookbook/adding-a-plugin.md) · Scaffold, link, and validate a new plugin
+- [Write and ship a plugin](../guides/writing-plugins.md) · Adapter decision table, [metadata quality checklist](../guides/writing-plugins.md#plugin-metadata-quality-checklist), [cross-host compatibility rules](../guides/writing-plugins.md#cross-host-compatibility-rules), and [testing matrix](../guides/writing-plugins.md#cross-host-testing-matrix)
+- [Repository layout and manifests](../guides/external-plugins.md#repository-layout) · `paseo-plugin.json` vs `hexu-plugin.json`, discovery rules, and packaging

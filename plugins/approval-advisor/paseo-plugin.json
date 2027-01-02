@@ -4,6 +4,10 @@
   "description": "Show advisory risk annotations on pending approvals.",
   "media": ["assets/screenshot-review.png"],
   "requirements": { "paseo": ">=0.23.2" },
+  "managerSummary": {
+    "id": "approval-advisor",
+    "description": "Pending agent approval counts grouped by advisory risk level."
+  },
   "managerActions": {
     "approval-advisor.list": {
       "rpc": true,

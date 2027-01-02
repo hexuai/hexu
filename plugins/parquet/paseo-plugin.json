@@ -3,5 +3,9 @@
   "name": "Parquet recorder",
   "description": "Records all agent, workspace and session events, conversations included, in local Parquet files.",
   "media": ["assets/screenshot-events.png"],
+  "managerSummary": {
+    "id": "parquet",
+    "description": "Parquet recorder writer availability, buffer/queue stats, active subscriptions, and local Parquet file counts."
+  },
   "requirements": { "paseo": ">=0.23.2" }
 }

@@ -4,7 +4,8 @@
   "description": "Example plugin written for Paseo.",
   "managerActions": {
     "notes.list": { "description": "List notes.", "effect": "read" },
-    "notes.clear": { "description": "Delete all notes." }
+    "notes.add": { "description": "Add a note.", "effect": "change" },
+    "notes.clear": { "description": "Delete all notes.", "effect": "change" }
   },
   "requirements": { "paseo": ">=0.22.4" }
 }

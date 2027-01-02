@@ -3,5 +3,9 @@
   "name": "Visual Ask",
   "description": "Interactive native visual prompts for coding agents: screenshot annotation, layout nudger, 2D tradeoff pad, A/B swipe diff, architecture sketchpad, priority board, and easing curve tweaker.",
   "media": ["assets/screenshot-annotation.png"],
+  "managerSummary": {
+    "id": "visual-ask",
+    "description": "Visual Ask connected UI subscribers and pending visual prompt queue counts."
+  },
   "requirements": { "paseo": ">=0.23.0" }
 }

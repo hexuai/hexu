@@ -127,6 +127,7 @@ export const terminalAction = defineRpc({
 export const layoutAction = defineRpc({
   name: "manager.layout.action",
   input: z.object({
+    windowTarget: z.enum(["local_ipc", "relay", "direct"]).optional().describe("Select one window by daemon transport when several are connected."),
     ...scope,
     action: z.enum([
       "list",

@@ -1,7 +1,14 @@
+pub mod backoff;
+mod core_services;
 pub mod fs_ops;
 pub mod net;
 mod trust;
 pub mod win_system;
+
+/// Initializes and verifies the built-in `hexu-core` service bindings.
+pub fn init_core_services() {
+    core_services::init();
+}
 
 #[cfg(windows)]
 pub mod gui_windows;
@@ -133,7 +140,10 @@ impl Component {
 pub const WELCOME_ITEMS: [(&str, &str); 4] = [
     ("hexu", "Command line tool in bin"),
     ("hexu-ui", "Native desktop app"),
-    ("hexu-server", "Background service when published for Windows"),
+    (
+        "hexu-server",
+        "Background service when published for Windows",
+    ),
     ("Setup", "User PATH, Start Menu shortcut and bundled skills"),
 ];
 
@@ -200,8 +210,8 @@ impl InstallConfig {
             .as_deref()
             .map(fs_ops::resolve_path)
             .unwrap_or_else(fs_ops::default_prefix);
-        let skip_system = cfg!(test)
-            || fs_ops::env_non_empty("HEXU_INSTALLER_NO_SYSTEM").as_deref() == Some("1");
+        let skip_system =
+            cfg!(test) || fs_ops::env_non_empty("HEXU_INSTALLER_NO_SYSTEM").as_deref() == Some("1");
         Self {
             prefix,
             paseo_home: fs_ops::default_paseo_home(),
@@ -250,7 +260,9 @@ pub fn format_bytes(bytes: u64) -> String {
 
 pub fn format_transfer(downloaded: u64, total: Option<u64>, bytes_per_sec: f64) -> String {
     let size = match total {
-        Some(total) if total > 0 => format!("{} / {}", format_bytes(downloaded), format_bytes(total)),
+        Some(total) if total > 0 => {
+            format!("{} / {}", format_bytes(downloaded), format_bytes(total))
+        }
         _ => format_bytes(downloaded),
     };
     if bytes_per_sec >= 1024.0 {
@@ -480,7 +492,8 @@ fn activate_release(
         let link = fs_ops::link_path(bin_dir, name);
         // The former name. An existing launcher of hexu follows updates, as in hexu-cli.
         if name == "hexud"
-            && fs_ops::launcher_target(opt_dir, bin_dir, name).is_none_or(|t| t.as_os_str().is_empty())
+            && fs_ops::launcher_target(opt_dir, bin_dir, name)
+                .is_none_or(|t| t.as_os_str().is_empty())
         {
             continue;
         }
@@ -556,7 +569,11 @@ fn install_daemon_and_place_ui(
         component: Component::Daemon,
         status: StepStatus::Active("Fetching checksum".into()),
     });
-    let expected = net.fetch_checksum(&daemon_target.repo, &daemon_target.tag, &daemon_target.asset)?;
+    let expected = net.fetch_checksum(
+        &daemon_target.repo,
+        &daemon_target.tag,
+        &daemon_target.asset,
+    )?;
 
     let stage = tempfile::Builder::new()
         .prefix(".installer-stage-")
@@ -689,7 +706,11 @@ fn install_daemon_and_place_ui(
         status: StepStatus::Done(daemon_target.tag.clone()),
     });
     on_event(ProgressEvent::OverallPercent(0.85));
-    Ok((Some(daemon_bin), Some(daemon_target.tag.clone()), ui_installed))
+    Ok((
+        Some(daemon_bin),
+        Some(daemon_target.tag.clone()),
+        ui_installed,
+    ))
 }
 
 fn link_ui_launcher(
@@ -832,25 +853,27 @@ pub fn run_install(
 
     let user = fs_ops::user_home();
     let layout = fs_ops::paseo_home::Layout::new(&user);
-    if !config.skip_system_integration && fs_ops::paseo_home::named(&user).is_none() {
-        if let Err(err) = layout.link() {
-            warnings.push(format!(
-                "could not link {} and {}: {err}",
-                layout.home.display(),
-                layout.upstream.display()
-            ));
-        }
+    if !config.skip_system_integration
+        && fs_ops::paseo_home::named(&user).is_none()
+        && let Err(err) = layout.link()
+    {
+        warnings.push(format!(
+            "could not link {} and {}: {err}",
+            layout.home.display(),
+            layout.upstream.display()
+        ));
     }
     // The link may be new, and hexu uses its own name for the home.
     let home = layout.rebase(&config.paseo_home);
 
-    let path_updated = match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
-        Ok(changed) => changed,
-        Err(err) => {
-            warnings.push(err.message);
-            false
-        }
-    };
+    let path_updated =
+        match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
+            Ok(changed) => changed,
+            Err(err) => {
+                warnings.push(err.message);
+                false
+            }
+        };
 
     let mut shortcut_path = None;
     let mut url_handlers_registered = false;
@@ -867,7 +890,13 @@ pub fn run_install(
 
     // `hexu plugins sync` takes this lock itself, so release it once our own changes are done.
     drop(lock);
-    seed_plugins_and_skills(&hexu_exe, config, &home, daemon_exe.is_some(), &mut warnings);
+    seed_plugins_and_skills(
+        &hexu_exe,
+        config,
+        &home,
+        daemon_exe.is_some(),
+        &mut warnings,
+    );
 
     let summary = if path_updated {
         "PATH and shortcuts updated".into()
@@ -929,7 +958,9 @@ pub fn run_headless(args: &Args) -> i32 {
     let interactive = io::stdin().is_terminal() && !args.yes;
     if !args.yes {
         if !io::stdin().is_terminal() {
-            eprintln!("hexu-installer: stdin is not a terminal; pass --yes to install non-interactively");
+            eprintln!(
+                "hexu-installer: stdin is not a terminal; pass --yes to install non-interactively"
+            );
             return 2;
         }
         println!("hexu installer {VERSION}");
@@ -971,7 +1002,11 @@ pub fn run_headless(args: &Args) -> i32 {
 
     match result {
         Ok(outcome) => {
-            println!("\nInstalled hexu {} to {}", outcome.hexu_tag, outcome.prefix.display());
+            println!(
+                "\nInstalled hexu {} to {}",
+                outcome.hexu_tag,
+                outcome.prefix.display()
+            );
             if let Some(ui_tag) = &outcome.ui_tag {
                 println!("  hexu-ui:     {ui_tag}");
             }
@@ -994,10 +1029,8 @@ pub fn run_headless(args: &Args) -> i32 {
                 } else {
                     true
                 };
-                if should_launch {
-                    if let Err(err) = launch_ui(ui_exe) {
-                        eprintln!("warning: {err}");
-                    }
+                if should_launch && let Err(err) = launch_ui(ui_exe) {
+                    eprintln!("warning: {err}");
                 }
             }
             0
@@ -1036,7 +1069,11 @@ mod tests {
         assert_eq!(format_bytes(2048), "2 KB");
         assert_eq!(format_bytes(15 * 1024 * 1024), "15.0 MB");
         assert_eq!(
-            format_transfer(10 * 1024 * 1024, Some(20 * 1024 * 1024), 5.0 * 1024.0 * 1024.0),
+            format_transfer(
+                10 * 1024 * 1024,
+                Some(20 * 1024 * 1024),
+                5.0 * 1024.0 * 1024.0
+            ),
             "10.0 MB / 20.0 MB  (5.0 MB/s)"
         );
     }
@@ -1071,10 +1108,14 @@ mod tests {
             hexu_tag: "hexu-v1.1.7".into(),
             ui_exe: Some(PathBuf::from(r"C:\Users\Alex\.local\opt\hexu\hexu-ui.exe")),
             ui_tag: Some("hexu-ui-v1.2.0".into()),
-            daemon_exe: Some(PathBuf::from(r"C:\Users\Alex\.local\opt\hexu\hexu-server.exe")),
+            daemon_exe: Some(PathBuf::from(
+                r"C:\Users\Alex\.local\opt\hexu\hexu-server.exe",
+            )),
             daemon_tag: Some("hexu-server-v0.24.0".into()),
             path_updated: true,
-            shortcut_path: Some(PathBuf::from(r"C:\Users\Alex\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\hexu.lnk")),
+            shortcut_path: Some(PathBuf::from(
+                r"C:\Users\Alex\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\hexu.lnk",
+            )),
             url_handlers_registered: true,
             warnings: Vec::new(),
         };

@@ -141,7 +141,11 @@ fn downloads_trust_the_system_certificates_and_use_a_socks_proxy() {
         .unwrap_err()
         .to_string();
     // Windows ignores the case of names, so the first spelling that is asked for matches there.
-    let name = if cfg!(windows) { "all_proxy" } else { "ALL_PROXY" };
+    let name = if cfg!(windows) {
+        "all_proxy"
+    } else {
+        "ALL_PROXY"
+    };
     assert!(
         error.contains(&format!("{name} is not a proxy address")),
         "{error}"

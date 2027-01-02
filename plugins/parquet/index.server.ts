@@ -3,7 +3,9 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { WriterProcess } from "./server/writer-process";
+import { buildParquetSummary, type ParquetBackendSource } from "./server/summary.js";
+import { WriterProcess } from "./server/writer-process.js";
+import { managerSummary } from "./shared/contracts.js";
 
 type Paseo = PluginServerContext["paseo"];
 type SessionEvent = Parameters<Paseo["observeEvents"]>[0][number];
@@ -75,10 +77,24 @@ export function idsOf(event: unknown): { agentId: string; workspaceId: string; t
 export default async function contribute(server: PluginServerContext) {
   const defaultBin = join(homedir(), ".local", "bin", "hexu-parquet");
   const legacyBin = join(homedir(), ".local", "bin", "paseo-parquet");
-  const program =
-    process.env.HEXU_PARQUET_WRITER ||
-    process.env.PASEO_PARQUET_WRITER ||
-    (existsSync(defaultBin) ? defaultBin : existsSync(legacyBin) ? legacyBin : defaultBin);
+  let backendSource: ParquetBackendSource;
+  let program: string;
+  if (process.env.HEXU_PARQUET_WRITER) {
+    backendSource = "env_hexu";
+    program = process.env.HEXU_PARQUET_WRITER;
+  } else if (process.env.PASEO_PARQUET_WRITER) {
+    backendSource = "env_paseo";
+    program = process.env.PASEO_PARQUET_WRITER;
+  } else if (existsSync(defaultBin)) {
+    backendSource = "default_hexu";
+    program = defaultBin;
+  } else if (existsSync(legacyBin)) {
+    backendSource = "legacy_paseo";
+    program = legacyBin;
+  } else {
+    backendSource = "missing";
+    program = defaultBin;
+  }
   const line = (source: string, kind: string, event: unknown, ids: Fields = {}) =>
     `${JSON.stringify({
       eventId: randomUUID(),
@@ -91,13 +107,28 @@ export default async function contribute(server: PluginServerContext) {
       payload: JSON.stringify(event) ?? "null",
     })}\n`;
   const writer = new WriterProcess(program, server.dataDir, (count) => line("recorder", "dropped", { count }));
+  const timelines = new Map<string, () => void>();
+  let recorderGapCount = 0;
   const record = (source: string, kind: string, event: unknown, ids?: Fields) =>
     writer.write(line(source, kind, event, ids));
   const failed = (source: string) => (error: unknown) => {
+    recorderGapCount += 1;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`Recording of ${source} failed: ${message}`);
     record("recorder", "gap", { source, error: message });
   };
+
+  server.handle(managerSummary, () =>
+    buildParquetSummary(server.dataDir, {
+      programPath: program,
+      backendSource,
+      writerStats: writer.stats(),
+      hookCount: HOOKS.length,
+      sessionEventCount: SESSION_EVENTS.length,
+      followedAgentTimelineCount: timelines.size,
+      recorderGapCount,
+    }),
+  );
 
   const removeHooks = HOOKS.map((name) =>
     server.addHook(name, async (event: unknown) => {
@@ -116,7 +147,6 @@ export default async function contribute(server: PluginServerContext) {
     });
   }
 
-  const timelines = new Map<string, () => void>();
   const follow = (agentId: string, isNew: boolean) => {
     if (timelines.has(agentId)) return;
     const timeline = server.paseo.agents.ref(agentId).timeline;

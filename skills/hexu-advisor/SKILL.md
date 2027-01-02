@@ -5,9 +5,13 @@ user-invocable: true
 argument-hint: "[--profile <name>] <question or topic>"
 ---
 
+Always write the product name `hexu` in lowercase, even in headings and at the start of sentences.
+
 The advisor judges; you decide and do the work. Input: user request, conversation, and skill arguments.
 
-Read the **hexu** skill (else **paseo**). Before creating the advisor, call `list_profiles` and read every profile's `notes`.
+Second opinion lives here. CLI and delegation: **hexu**. Coordination: **hexu-board**. Manager ops: **hexu-manager**. Daemon plugin SDK: **hexu-plugin**. Native rendering: **hexu-ui-plugin**.
+
+Read **hexu** (else **paseo**). Before creating the advisor, call `list_profiles` and read every profile's `notes`.
 
 ## Pick
 

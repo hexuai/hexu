@@ -40,13 +40,12 @@ use windows_sys::Win32::{
             GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
             GdipDeleteStringFormat, GdipDrawArc, GdipDrawEllipse, GdipDrawLine, GdipDrawPath,
             GdipDrawString, GdipFillEllipse, GdipFillPath, GdipFillRectangle, GdipGraphicsClear,
-            GdipRestoreGraphics, GdipSaveGraphics, GdipScaleWorldTransform,
-            GdipSetSmoothingMode, GdipSetStringFormatAlign,
-            GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming, GdipSetTextRenderingHint,
-            GdipStartPathFigure, GdipTranslateWorldTransform, GdiplusShutdown, GdiplusStartup,
-            GdiplusStartupInput, GpBrush, GpFont, GpFontFamily, GpGraphics, GpPath, GpPen,
-            GpStringFormat, MatrixOrderPrepend, RectF, SmoothingModeAntiAlias,
-            StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
+            GdipRestoreGraphics, GdipSaveGraphics, GdipScaleWorldTransform, GdipSetSmoothingMode,
+            GdipSetStringFormatAlign, GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming,
+            GdipSetTextRenderingHint, GdipStartPathFigure, GdipTranslateWorldTransform,
+            GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBrush, GpFont, GpFontFamily,
+            GpGraphics, GpPath, GpPen, GpStringFormat, MatrixOrderPrepend, RectF,
+            SmoothingModeAntiAlias, StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
             StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter, StringTrimmingEllipsisPath,
             TextRenderingHintClearTypeGridFit, UnitPixel,
         },
@@ -69,15 +68,14 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-            DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
-            GetWindowLongPtrW, IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer, LoadCursorW,
-            LoadImageW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETWORKAREA,
-            SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW,
-            SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-            WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
-            WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
-            WS_SYSMENU,
+            DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW,
+            IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer, LoadCursorW, LoadImageW, MSG, PostMessageW,
+            PostQuitMessage, RegisterClassExW, SPI_GETWORKAREA, SW_SHOW, SWP_NOACTIVATE,
+            SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+            SystemParametersInfoW, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+            WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+            WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX,
+            WS_OVERLAPPED, WS_SYSMENU,
         },
     },
 };
@@ -185,6 +183,7 @@ struct AppState {
     cancelled: Arc<AtomicBool>,
     worker_shared: Arc<Mutex<SharedWorkerState>>,
     exit_code: i32,
+    launch_error: Option<String>,
 }
 
 impl AppState {
@@ -218,6 +217,7 @@ impl AppState {
                 finished: None,
             })),
             exit_code: 0,
+            launch_error: None,
         }
     }
 
@@ -330,6 +330,17 @@ impl AppState {
                     style: ButtonStyle::Secondary,
                 });
                 self.buttons.push(Button {
+                    id: ButtonId::ChangeDir,
+                    label: "Change folder".into(),
+                    rect: RectLogical {
+                        x: 152.0,
+                        y: footer_y,
+                        w: 128.0,
+                        h: btn_h,
+                    },
+                    style: ButtonStyle::Secondary,
+                });
+                self.buttons.push(Button {
                     id: ButtonId::Close,
                     label: "Close".into(),
                     rect: RectLogical {
@@ -377,6 +388,7 @@ impl AppState {
 
     fn start_install(&mut self) {
         self.view = View::Installing;
+        self.launch_error = None;
         self.headline = "Checking latest releases".into();
         self.transfer_text.clear();
         self.target_progress = 0.03;
@@ -504,6 +516,12 @@ impl AppState {
             ButtonId::ChangeDir => {
                 if let Some(chosen) = browse_for_folder(self.hwnd) {
                     self.install_dir = chosen;
+                    if matches!(self.view, View::Error { .. }) {
+                        self.view = View::Welcome;
+                        self.hovered = None;
+                        self.focused = self.default_focus();
+                        self.rebuild_buttons();
+                    }
                     unsafe {
                         InvalidateRect(self.hwnd, ptr::null(), 0);
                     }
@@ -525,13 +543,23 @@ impl AppState {
                 }
             }
             ButtonId::Launch => {
-                if let View::Done(outcome) = &self.view
-                    && let Some(ui_exe) = &outcome.ui_exe
-                {
-                    let _ = launch_ui(ui_exe);
-                }
-                unsafe {
-                    DestroyWindow(self.hwnd);
+                let View::Done(outcome) = &self.view else {
+                    return;
+                };
+                let Some(ui_exe) = &outcome.ui_exe else {
+                    return;
+                };
+                match launch_ui(ui_exe) {
+                    Ok(()) => unsafe {
+                        DestroyWindow(self.hwnd);
+                    },
+                    Err(err) => {
+                        self.launch_error =
+                            Some(format!("{err}. Select Launch hexu to try again."));
+                        unsafe {
+                            InvalidateRect(self.hwnd, ptr::null(), 0);
+                        }
+                    }
                 }
             }
             ButtonId::Close => unsafe {
@@ -750,7 +778,15 @@ unsafe fn position_centered(hwnd: HWND, dpi: u32, style: u32) {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
         let x = work.left + ((work.right - work.left) - win_w) / 2;
         let y = work.top + ((work.bottom - work.top) - win_h) / 2;
-        SetWindowPos(hwnd, ptr::null_mut(), x, y, win_w, win_h, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(
+            hwnd,
+            ptr::null_mut(),
+            x,
+            y,
+            win_w,
+            win_h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
 }
 
@@ -762,8 +798,7 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     unsafe {
         if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCCREATE {
-            let cs = lparam
-                as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
+            let cs = lparam as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
             if !cs.is_null() {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
             }
@@ -1060,7 +1095,14 @@ unsafe fn paint_scene(g: *mut GpGraphics, state: &AppState) {
         let subtitle = match &state.view {
             View::Welcome => "A blazingly fast home for all your coding agents",
             View::Installing => "Downloading and verifying release assets",
-            View::Done(_) => "Ready to launch",
+            View::Done(outcome)
+                if outcome.ui_exe.is_some()
+                    && !state.args.no_launch
+                    && state.launch_error.is_none() =>
+            {
+                "Ready to launch"
+            }
+            View::Done(_) => "Installation complete",
             View::Error { .. } => "Installation stopped",
         };
         draw_text(
@@ -1092,8 +1134,10 @@ unsafe fn paint_scene(g: *mut GpGraphics, state: &AppState) {
         match &state.view {
             View::Welcome => paint_welcome_card(g, state, card),
             View::Installing => paint_installing_card(g, state, card),
-            View::Done(outcome) => paint_done_card(g, outcome, card),
-            View::Error { message, hint, .. } => paint_error_card(g, message, hint.as_deref(), card),
+            View::Done(outcome) => paint_done_card(g, outcome, state.launch_error.as_deref(), card),
+            View::Error { message, hint, .. } => {
+                paint_error_card(g, message, hint.as_deref(), card)
+            }
         }
 
         // Render buttons.
@@ -1168,7 +1212,15 @@ unsafe fn paint_welcome_card(g: *mut GpGraphics, state: &AppState, card: RectLog
         }
 
         // Hairline divider.
-        draw_line(g, x, card.y + 184.0, x + inner_w, card.y + 184.0, 1.0, COL_LINE);
+        draw_line(
+            g,
+            x,
+            card.y + 184.0,
+            x + inner_w,
+            card.y + 184.0,
+            1.0,
+            COL_LINE,
+        );
 
         draw_text(
             g,
@@ -1305,7 +1357,15 @@ unsafe fn paint_installing_card(g: *mut GpGraphics, state: &AppState, card: Rect
         }
 
         // Divider.
-        draw_line(g, x, card.y + 76.0, x + inner_w, card.y + 76.0, 1.0, COL_LINE);
+        draw_line(
+            g,
+            x,
+            card.y + 76.0,
+            x + inner_w,
+            card.y + 76.0,
+            1.0,
+            COL_LINE,
+        );
 
         for component in Component::ALL {
             let idx = component.index();
@@ -1387,7 +1447,12 @@ unsafe fn paint_installing_card(g: *mut GpGraphics, state: &AppState, card: Rect
     }
 }
 
-unsafe fn paint_done_card(g: *mut GpGraphics, outcome: &InstallOutcome, card: RectLogical) {
+unsafe fn paint_done_card(
+    g: *mut GpGraphics,
+    outcome: &InstallOutcome,
+    launch_error: Option<&str>,
+    card: RectLogical,
+) {
     unsafe {
         let pad = 22.0;
         let x = card.x + pad;
@@ -1430,11 +1495,20 @@ unsafe fn paint_done_card(g: *mut GpGraphics, outcome: &InstallOutcome, card: Re
             true,
         );
 
-        draw_line(g, x, card.y + 76.0, x + inner_w, card.y + 76.0, 1.0, COL_LINE);
+        draw_line(
+            g,
+            x,
+            card.y + 76.0,
+            x + inner_w,
+            card.y + 76.0,
+            1.0,
+            COL_LINE,
+        );
 
         let rows = super::done_summary_rows(outcome);
 
-        let max_rows = if outcome.warnings.is_empty() { 5 } else { 4 };
+        let max_rows =
+            5 - usize::from(!outcome.warnings.is_empty()) - usize::from(launch_error.is_some());
         for (i, (k, v)) in rows.iter().take(max_rows).enumerate() {
             let ry = card.y + 88.0 + (i as f32) * 24.0;
             draw_text(
@@ -1471,6 +1545,29 @@ unsafe fn paint_done_card(g: *mut GpGraphics, outcome: &InstallOutcome, card: Re
             );
         }
 
+        if let Some(error) = launch_error {
+            let y = if outcome.warnings.is_empty() {
+                198.0
+            } else {
+                174.0
+            };
+            draw_text(
+                g,
+                error,
+                RectLogical {
+                    x,
+                    y: card.y + y,
+                    w: inner_w,
+                    h: 44.0,
+                },
+                11.5,
+                false,
+                COL_RED,
+                StringAlignmentNear,
+                false,
+                false,
+            );
+        }
         if let Some(warn) = outcome.warnings.first() {
             draw_text(
                 g,
@@ -1669,13 +1766,21 @@ unsafe fn draw_hexu_lockup(g: *mut GpGraphics, x: f32, y: f32, height: f32) {
             GdipStartPathFigure(h_path);
             GdipAddPathLine(h_path, 380.0, 375.0, 434.0, 375.0);
             GdipAddPathLine(h_path, 434.0, 375.0, 434.0, 470.5);
-            GdipAddPathBezier(h_path, 434.0, 470.5, 446.0, 455.0, 464.0, 446.5, 486.5, 446.5);
-            GdipAddPathBezier(h_path, 486.5, 446.5, 533.0, 446.5, 559.0, 477.0, 559.0, 523.0);
+            GdipAddPathBezier(
+                h_path, 434.0, 470.5, 446.0, 455.0, 464.0, 446.5, 486.5, 446.5,
+            );
+            GdipAddPathBezier(
+                h_path, 486.5, 446.5, 533.0, 446.5, 559.0, 477.0, 559.0, 523.0,
+            );
             GdipAddPathLine(h_path, 559.0, 523.0, 559.0, 649.0);
             GdipAddPathLine(h_path, 559.0, 649.0, 505.5, 649.0);
             GdipAddPathLine(h_path, 505.5, 649.0, 505.5, 535.0);
-            GdipAddPathBezier(h_path, 505.5, 535.0, 505.5, 510.0, 492.5, 497.0, 469.5, 497.0);
-            GdipAddPathBezier(h_path, 469.5, 497.0, 447.0, 497.0, 434.0, 511.5, 434.0, 537.0);
+            GdipAddPathBezier(
+                h_path, 505.5, 535.0, 505.5, 510.0, 492.5, 497.0, 469.5, 497.0,
+            );
+            GdipAddPathBezier(
+                h_path, 469.5, 497.0, 447.0, 497.0, 434.0, 511.5, 434.0, 537.0,
+            );
             GdipAddPathLine(h_path, 434.0, 537.0, 434.0, 649.0);
             GdipAddPathLine(h_path, 434.0, 649.0, 380.0, 649.0);
             GdipClosePathFigure(h_path);
@@ -2049,7 +2154,11 @@ unsafe fn draw_text(
             return;
         }
         let mut font: *mut GpFont = ptr::null_mut();
-        let style = if bold { FontStyleBold } else { FontStyleRegular };
+        let style = if bold {
+            FontStyleBold
+        } else {
+            FontStyleRegular
+        };
         if GdipCreateFont(family, size_px, style, UnitPixel, &mut font) != 0 || font.is_null() {
             GdipDeleteFontFamily(family);
             return;
@@ -2108,7 +2217,11 @@ unsafe fn draw_text_centered(
             return;
         }
         let mut font: *mut GpFont = ptr::null_mut();
-        let style = if bold { FontStyleBold } else { FontStyleRegular };
+        let style = if bold {
+            FontStyleBold
+        } else {
+            FontStyleRegular
+        };
         if GdipCreateFont(family, size_px, style, UnitPixel, &mut font) != 0 || font.is_null() {
             GdipDeleteFontFamily(family);
             return;

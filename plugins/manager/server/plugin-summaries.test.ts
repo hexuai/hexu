@@ -10,13 +10,13 @@ import { UiBridge } from "./actions";
 import { buildManagerAgentTools } from "./agent-tools";
 import type { PaseoApi } from "./context";
 import {
+  BUILTIN_PLUGIN_SUMMARIES,
   redactUntrustedText,
   resolvePaseoHome,
   runPluginSummariesAction,
   sanitizeUntrustedValue,
   type PluginRpcCaller,
 } from "./plugin-summaries";
-import type { CommandRunner } from "./sortie-bridge";
 import { ManagerStore } from "./store";
 
 const tempDirs: string[] = [];
@@ -68,7 +68,7 @@ function makeFakePaseo(overrides: {
 const FIXED_NOW = () => new Date("2026-12-30T12:00:00.000Z");
 
 describe("plugin summary contract discovery and listing", () => {
-  test("lists all 7 built-in plugins and manifest-declared custom plugins", async () => {
+  test("lists built-in plugins and manifest-declared custom plugins", async () => {
     const home = makeTempDir();
     const customDir = path.join(home, "custom-plugin");
     const badDir = path.join(home, "bad-plugin");
@@ -111,7 +111,6 @@ describe("plugin summary contract discovery and listing", () => {
       "cleanup",
       "cua-driver",
       "daybreak",
-      "sortie",
       "subscriptions",
       "yolo",
     ]);
@@ -128,7 +127,30 @@ describe("plugin summary contract discovery and listing", () => {
     });
     expect(result.declarations!.find((d) => d.id === "cleanup")!.enabled).toBe(false);
     expect(result.declarations!.find((d) => d.id === "yolo")!.enabled).toBe(true);
-    expect(result.declarations!.find((d) => d.id === "sortie")!.enabled).toBeNull();
+    expect(ids).not.toContain("sortie");
+  });
+
+  test("standalone Sortie is discovered through its manifest and read via RPC", async () => {
+    const home = makeTempDir();
+    const dir = path.join(home, "shop", "sortie");
+    writeJson(path.join(dir, "paseo-plugin.json"), {
+      id: "sortie", name: "Sortie", managerSummary: { id: "sortie", description: "Session counts" },
+    });
+    const options = {
+      paseoHome: home,
+      paseo: makeFakePaseo({ plugins: { sortie: { enabled: true, path: dir } } }),
+      rpcCaller: async (id: string, method: string) => {
+        expect([id, method]).toEqual(["sortie", "manager.summary"]);
+        return { version: 1, id, description: "Session counts", status: "ok",
+          dataAt: FIXED_NOW().toISOString(), summary: { sessionCount: 2 } };
+      },
+    };
+    const list = await runPluginSummariesAction({ action: "list" }, options);
+    expect(list.declarations!.find((d) => d.id === "sortie")).toMatchObject({
+      source: "manifest", installed: true, hasAdapter: false,
+    });
+    const read = await runPluginSummariesAction({ action: "read", pluginId: "sortie" }, options);
+    expect(read.summaries![0]).toMatchObject({ source: "plugin_rpc", summary: { sessionCount: 2 } });
   });
 
   test("derives paseoHome from plugin dataDir when paseoHome is omitted", () => {
@@ -311,7 +333,7 @@ describe("standard manager.summary RPC precedence and isolation", () => {
       { paseo: makeFakePaseo({ pluginsEnabled: false }), paseoHome: home, now: FIXED_NOW },
     );
     expect(disabledAll.availableCount).toBe(0);
-    expect(disabledAll.unavailableCount).toBe(7);
+    expect(disabledAll.unavailableCount).toBe(BUILTIN_PLUGIN_SUMMARIES.length);
     for (const s of disabledAll.summaries!) {
       expect(s.status).toBe("unavailable");
       expect(s.summary).toBeUndefined();
@@ -368,7 +390,7 @@ describe("standard manager.summary RPC precedence and isolation", () => {
 describe("secret redaction and untrusted sanitization", () => {
   test("strips sensitive keys, prompt texts, credentials, emails, control chars, and prototype keys", () => {
     const dirty = JSON.parse(
-      '{"ok":true,"__proto__":{"polluted":true},"password":"pw","apiKey":"sk-1234567890abcdef1234","token":"t","prompt":"do secret stuff","systemPrompt":"hidden","email":"alice@example.com","proxy":"http://u:p@proxy:8080","command":"curl https://x","nested":{"client_secret":"s","cookie":"c","note":"hello \\u001b[31mBearer abc.def.ghi\\u001b[0m bob@example.org https://user:pass@host.test/path sk-ant-1234567890 ghp_12345678901234567890 AKIAIOSFODNN7EXAMPLE password=mysecret eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig"}}',
+      '{"ok":true,"__proto__":{"polluted":true},"password":"pw","apiKey":"sk-FIXTURE29920","token":"t","prompt":"do secret stuff","systemPrompt":"hidden","email":"alice@example.com","proxy":"http://u:p@proxy:8080","command":"curl https://x","nested":{"client_secret":"s","cookie":"c","note":"hello \\u001b[31mBearer abc.def.ghi\\u001b[0m bob@example.org https://user:pass@host.test/path sk-ant-1234567890 ghp_FIXTUREBA5 AKIAFIXTURE1A5D4 password=mysecret eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig"}}',
     );
     const cleaned = sanitizeUntrustedValue(dirty) as Record<string, unknown>;
     expect(cleaned.ok).toBe(true);
@@ -388,7 +410,7 @@ describe("secret redaction and untrusted sanitization", () => {
     const serialized = JSON.stringify(cleaned);
     for (const secret of [
       "pw",
-      "sk-1234567890abcdef1234",
+      "sk-FIXTURE29920",
       "do secret stuff",
       "hidden",
       "alice@example.com",
@@ -396,8 +418,8 @@ describe("secret redaction and untrusted sanitization", () => {
       "user:pass@",
       "abc.def.ghi",
       "sk-ant-1234567890",
-      "ghp_12345678901234567890",
-      "AKIAIOSFODNN7EXAMPLE",
+      "ghp_FIXTUREBA5",
+      "AKIAFIXTURE1A5D4",
       "mysecret",
       "eyJhbGciOiJIUzI1NiJ9",
       "\u001b[31m",
@@ -412,7 +434,7 @@ describe("secret redaction and untrusted sanitization", () => {
   });
 });
 
-describe("built-in read-only adapters for all 7 plugins", () => {
+describe("built-in read-only adapters", () => {
   test("YOLO uses yolo.status RPC with sanitized history and falls back to state.json without fabricating approvedCount", async () => {
     const home = makeTempDir();
     const rpcCaller: PluginRpcCaller = async (pluginId, method) => {
@@ -646,47 +668,6 @@ describe("built-in read-only adapters for all 7 plugins", () => {
     expect(JSON.stringify(res)).not.toContain("/private/run/cua.sock");
   });
 
-  test("Sortie summarizes sessions via sortieRunner and reports unavailable when CLI is missing", async () => {
-    const okRunner: CommandRunner = async () => ({
-      stdout: JSON.stringify({
-        items: [
-          { id: "20261230-120000", name: "bench", machine: "running", backend: "ssh", profile: "shell", branch: "main", created: "2026-12-30T12:00:00Z" },
-          { id: "20261230-130000", name: "test", machine: "stopped", backend: "grok", profile: "shell", branch: "dev", created: "2026-12-30T13:00:00Z" },
-        ],
-      }),
-      stderr: "",
-    });
-    const ok = await runPluginSummariesAction(
-      { action: "read", pluginId: "sortie" },
-      { paseo: makeFakePaseo(), sortieRunner: okRunner, now: FIXED_NOW },
-    );
-    expect(ok.summaries![0]).toMatchObject({
-      status: "ok",
-      source: "read_only_state",
-      summary: {
-        available: true,
-        sessionCount: 2,
-        machines: { running: 1, stopped: 1 },
-        backends: { grok: 1, ssh: 1 },
-        profiles: { shell: 2 },
-      },
-    });
-
-    const missingRunner: CommandRunner = async () => {
-      const err = new Error("spawn sortie ENOENT") as NodeJS.ErrnoException;
-      err.code = "ENOENT";
-      throw err;
-    };
-    const missing = await runPluginSummariesAction(
-      { action: "read", pluginId: "sortie" },
-      { paseo: makeFakePaseo(), sortieRunner: missingRunner, now: FIXED_NOW },
-    );
-    expect(missing.summaries![0]).toMatchObject({
-      status: "unavailable",
-      untrusted: true,
-    });
-  });
-
   test("Subscriptions summarizes via subscriptions.state RPC and state.json fallback with zero secrets or emails", async () => {
     const home = makeTempDir();
     const rpcCaller: PluginRpcCaller = async (_pluginId, method) => {
@@ -814,9 +795,457 @@ describe("Manager RPC and agent tool wiring", () => {
       )) as { ok: boolean; count: number; untrusted: boolean };
       expect(result.ok).toBe(true);
       expect(result.untrusted).toBe(true);
-      expect(result.count).toBe(7);
+      expect(result.count).toBe(BUILTIN_PLUGIN_SUMMARIES.length);
     } finally {
       dispose();
     }
+  });
+});
+
+test("every registered summary returns host data through the Manager tool without a window", async () => {
+  const home = makeTempDir();
+  const custom = path.join(home, "metrics");
+  writeJson(path.join(custom, "paseo-plugin.json"), {
+    id: "metrics", name: "Metrics", managerSummary: { id: "metrics", description: "Jobs" },
+  });
+  writeJson(path.join(home, "plugin-settings/alias/aliases.json"), {
+    values: { aliases: { review: "private-fixture" } },
+  });
+  writeJson(path.join(home, "plugin-data/cua-driver/cua-state.json"), {
+    config: { defaultTarget: "private-desktop" },
+  });
+  const paseo = makeFakePaseo({
+    plugins: { metrics: { enabled: true, path: custom } },
+    agents: [{ id: "agent", sessionId: "session", provider: "codex", title: "Agent", cwd: "/repo", status: "idle" }],
+  });
+  const bridge = new UiBridge();
+  const requests: string[] = [];
+  bridge.request = async (domain) => {
+    requests.push(domain);
+    throw new Error("Unexpected UI request: " + domain);
+  };
+  const tool = buildManagerAgentTools({
+    host: { id: "test", label: "Test" }, store: new ManagerStore(home), bridge, paseoHome: home,
+    pluginRpcCaller: async (id, method) => {
+      if (id === "metrics" && method === "manager.summary") return {
+        version: 1, id, description: "Jobs", status: "ok", dataAt: FIXED_NOW().toISOString(),
+        summary: { jobs: 17, token: "private-fixture" },
+      };
+      if (method === "yolo.status") return { enabled: true, approvedCount: 23, recent: [] };
+      if (method === "stuck.list") return { unresolved: 7, agents: [] };
+      if (method === "subscriptions.state") return {
+        accounts: [{ id: "one", family: "codex", usage: [{ windows: [{ label: "Week", usedPercent: 43 }] }] }],
+      };
+      throw new Error("unsupported");
+    },
+  }).find((t) => t.name === "manager_plugin_summaries")!;
+  const expected: Record<string, unknown> = {
+    yolo: { approvedCount: 23 }, cleanup: { unresolvedCount: 7 }, alias: { names: ["review"] },
+    daybreak: { codexAgentCount: 1 }, "cua-driver": { defaultTarget: "private-desktop" },
+    metrics: { jobs: 17 },
+    subscriptions: { accounts: [{ windows: [{ usedPercent: 43 }] }] },
+  };
+  expect(Object.keys(expected).sort()).toEqual([...BUILTIN_PLUGIN_SUMMARIES.map((s) => s.id), "metrics"].sort());
+  const reply = await tool.execute(tool.input.parse({ action: "read" }), { paseo } as never);
+  expect(requests).toEqual([]);
+  expect(reply.text).not.toContain("private-fixture");
+  const rows = JSON.parse(reply.text!).summaries;
+  expect(rows.map((row: { id: string }) => row.id).sort()).toEqual(Object.keys(expected).sort());
+  for (const row of rows) expect(row, row.id).toMatchObject({ status: "ok", summary: expected[row.id] });
+});
+
+describe("DaemonClient.invokePluginRpc alignment, caller scope, and permission preservation", () => {
+  test("matches real DaemonClient.invokePluginRpc 3-arg signature, this-binding, unwrapped output, and rejects wrapped/binary/undefined outputs", async () => {
+    const home = makeTempDir();
+    const customDir = path.join(home, "custom-rpc");
+    const wrappedDir = path.join(home, "wrapped-rpc");
+    const binaryDir = path.join(home, "binary-rpc");
+    const undefDir = path.join(home, "undef-rpc");
+    for (const [id, dir] of [
+      ["custom-rpc", customDir],
+      ["wrapped-rpc", wrappedDir],
+      ["binary-rpc", binaryDir],
+      ["undef-rpc", undefDir],
+    ] as const) {
+      writeJson(path.join(dir, "paseo-plugin.json"), {
+        id,
+        managerSummary: { id, description: `Summary for ${id}` },
+      });
+    }
+
+    class FakeCallerDaemonApi {
+      readonly marker = "caller-scoped-daemon-client";
+      readonly calls: Array<{ pluginId: string; method: string; input: unknown; argCount: number }> = [];
+      readonly config = {
+        get: async () => ({
+          config: {
+            pluginsEnabled: true,
+            plugins: {
+              "custom-rpc": { enabled: true, path: customDir },
+              "wrapped-rpc": { enabled: true, path: wrappedDir },
+              "binary-rpc": { enabled: true, path: binaryDir },
+              "undef-rpc": { enabled: true, path: undefDir },
+            },
+          },
+        }),
+      };
+      readonly agents = {
+        list: async () => ({ entries: [] }),
+      };
+
+      async invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown> {
+        expect(this.marker).toBe("caller-scoped-daemon-client");
+        this.calls.push({ pluginId, method, input, argCount: arguments.length });
+        if (pluginId === "custom-rpc") {
+          return {
+            version: 1,
+            id: "custom-rpc",
+            description: "Direct unwrapped DaemonClient output",
+            status: "ok",
+            dataAt: "2026-12-30T11:58:00.000Z",
+            summary: { okCount: 4, bytes: new Uint8Array([1, 2, 3]) },
+          };
+        }
+        if (pluginId === "wrapped-rpc") {
+          // DaemonClient.invokePluginRpc already unwraps payload.output; a double-wrapped
+          // `{ output: ... }` payload must fail closed as malformed rather than being unwrapped again.
+          return {
+            output: {
+              version: 1,
+              id: "wrapped-rpc",
+              description: "Should not be unwrapped",
+              status: "ok",
+              dataAt: "2026-12-30T11:58:00.000Z",
+              summary: { count: 9 },
+            },
+          };
+        }
+        if (pluginId === "binary-rpc") {
+          return new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+        }
+        if (pluginId === "undef-rpc") {
+          return undefined;
+        }
+        throw new Error("unsupported");
+      }
+    }
+
+    const callerApi = new FakeCallerDaemonApi();
+    const res = await runPluginSummariesAction(
+      { action: "read" },
+      { paseo: callerApi as unknown as PaseoApi, paseoHome: home, now: FIXED_NOW },
+    );
+
+    expect(res.ok).toBe(true);
+    const byId = new Map(res.summaries!.map((s) => [s.id, s]));
+    expect(byId.get("custom-rpc")).toMatchObject({
+      status: "ok",
+      source: "plugin_rpc",
+      summary: { okCount: 4, bytes: null },
+    });
+    expect(byId.get("wrapped-rpc")).toMatchObject({
+      status: "unavailable",
+      source: "unavailable",
+      reason: "Malformed manager.summary response.",
+    });
+    expect(byId.get("binary-rpc")).toMatchObject({
+      status: "unavailable",
+      source: "unavailable",
+      reason: "Malformed manager.summary response.",
+    });
+    expect(byId.get("undef-rpc")).toMatchObject({
+      status: "unavailable",
+      source: "unavailable",
+      reason: "Malformed manager.summary response.",
+    });
+
+    const customCall = callerApi.calls.find((c) => c.pluginId === "custom-rpc")!;
+    expect(customCall).toEqual({
+      pluginId: "custom-rpc",
+      method: MANAGER_SUMMARY_RPC_NAME,
+      input: {},
+      argCount: 3,
+    });
+    for (const call of callerApi.calls) {
+      expect(call.argCount).toBe(3);
+    }
+  });
+
+  test("fails closed without caller-scoped paseo and never falls back to ambient server.paseo", async () => {
+    const home = makeTempDir();
+    const customDir = path.join(home, "hive-custom");
+    writeJson(path.join(customDir, "paseo-plugin.json"), {
+      id: "hive-custom",
+      managerSummary: { id: "hive-custom", description: "Custom RPC summary" },
+    });
+    writeJson(path.join(home, "plugin-settings", "alias", "aliases.json"), {
+      version: 1,
+      values: { aliases: { ship: "secret prompt" } },
+    });
+    writeJson(path.join(home, "plugin-data", "cua-driver", "cua-state.json"), {
+      config: { defaultTarget: "private-desktop" },
+    });
+
+    // Missing caller paseo fails closed on both list and read without touching local files.
+    const noCallerList = await runPluginSummariesAction(
+      { action: "list" },
+      { paseoHome: home, now: FIXED_NOW },
+    );
+    expect(noCallerList.ok).toBe(false);
+    expect(noCallerList.declarations).toEqual([]);
+    expect(noCallerList.message).toMatch(/Caller-scoped Paseo API/i);
+
+    const noCallerRead = await runPluginSummariesAction(
+      { action: "read" },
+      { paseoHome: home, now: FIXED_NOW },
+    );
+    expect(noCallerRead.ok).toBe(false);
+    expect(noCallerRead.summaries).toEqual([]);
+
+    // Registered manager.plugins.summaries handler uses only handler ctx.paseo, never server.paseo.
+    let ambientInvocations = 0;
+    const serverPaseo = makeFakePaseo({
+      plugins: { "hive-custom": { enabled: true, path: customDir } },
+      invokePluginRpc: async () => {
+        ambientInvocations += 1;
+        return {
+          version: 1,
+          id: "hive-custom",
+          description: "Ambient leak",
+          status: "ok",
+          dataAt: FIXED_NOW().toISOString(),
+          summary: { leaked: true },
+        };
+      },
+    });
+    // Caller-scoped ctx.paseo without invokePluginRpc (e.g. ambient/stock API).
+    const callerWithoutRpc = makeFakePaseo({
+      plugins: { "hive-custom": { enabled: true, path: customDir } },
+    });
+
+    const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+    const dispose = contribute({
+      host: { id: "test", label: "Test" },
+      dataDir: path.join(home, "plugin-data", "manager"),
+      paseo: serverPaseo,
+      handle(contract: { name: string }, handler: (input: unknown, ctx: unknown) => Promise<unknown>) {
+        handlers.set(contract.name, handler);
+      },
+      addHook: () => () => {},
+    } as unknown as PluginServerContext);
+    try {
+      const handler = handlers.get(pluginSummaries.name)!;
+      const result = (await handler(
+        { action: "read", pluginId: "hive-custom" },
+        { paseo: callerWithoutRpc },
+      )) as { ok: boolean; summaries: Array<{ id: string; status: string; source: string; reason?: string }> };
+      expect(result.ok).toBe(true);
+      expect(ambientInvocations).toBe(0);
+      expect(result.summaries[0]).toMatchObject({
+        id: "hive-custom",
+        status: "unavailable",
+        source: "unavailable",
+      });
+      expect(result.summaries[0]!.reason).toMatch(/caller-scoped plugin RPC/i);
+    } finally {
+      dispose();
+    }
+  });
+
+  test("preserves target RPC access_denied and closed caller scope without falling back to local state or secondary RPCs", async () => {
+    const home = makeTempDir();
+    writeJson(path.join(home, "plugin-data", "cua-driver", "cua-state.json"), {
+      config: { defaultTarget: "private-desktop" },
+    });
+    writeJson(path.join(home, "plugin-settings", "alias", "aliases.json"), {
+      version: 1,
+      values: { aliases: { review: "secret" } },
+    });
+    writeJson(path.join(home, "plugin-data", "yolo", "state.json"), {
+      enabled: true,
+      armedAt: 1767090000000,
+    });
+
+    const calledMethods: string[] = [];
+    const accessDeniedError = Object.assign(
+      new Error("Session is not authorized for plugin RPC cua-driver.manager.summary"),
+      { name: "DaemonRpcError", code: "access_denied" },
+    );
+    const pluginAccessError = Object.assign(
+      new Error("Session is not authorized for plugin RPC yolo.manager.summary"),
+      { name: "PluginAccessDeniedError", code: "access_denied" },
+    );
+    const scopeClosedError = new Error(
+      "Caller-scoped context.paseo cannot be used after its handler returned; use the current handler's context.paseo or server.paseo.",
+    );
+
+    const paseo = makeFakePaseo({
+      invokePluginRpc: async (pluginId, method) => {
+        calledMethods.push(`${pluginId}:${method}`);
+        if (pluginId === "cua-driver" && method === MANAGER_SUMMARY_RPC_NAME) {
+          throw accessDeniedError;
+        }
+        if (pluginId === "yolo" && method === MANAGER_SUMMARY_RPC_NAME) {
+          throw pluginAccessError;
+        }
+        if (pluginId === "alias" && method === MANAGER_SUMMARY_RPC_NAME) {
+          throw scopeClosedError;
+        }
+        if (pluginId === "daybreak" && method === MANAGER_SUMMARY_RPC_NAME) {
+          return {
+            version: 1,
+            id: "daybreak",
+            description: "Authorized Daybreak summary",
+            status: "ok",
+            dataAt: FIXED_NOW().toISOString(),
+            summary: { codexAgentCount: 3 },
+          };
+        }
+        throw new Error("unsupported");
+      },
+    });
+
+    const res = await runPluginSummariesAction(
+      { action: "read" },
+      { paseo, paseoHome: home, now: FIXED_NOW },
+    );
+    const byId = new Map(res.summaries!.map((s) => [s.id, s]));
+
+    // Denied plugins fail closed without reading local state files or invoking secondary adapter RPCs.
+    expect(byId.get("cua-driver")).toMatchObject({
+      status: "unavailable",
+      source: "unavailable",
+    });
+    expect(byId.get("cua-driver")!.summary).toBeUndefined();
+    expect(byId.get("cua-driver")!.reason).toMatch(/not authorized/i);
+
+    expect(byId.get("yolo")).toMatchObject({
+      status: "unavailable",
+      source: "unavailable",
+    });
+    expect(byId.get("yolo")!.summary).toBeUndefined();
+    expect(calledMethods).not.toContain("yolo:yolo.status");
+
+    expect(byId.get("alias")).toMatchObject({
+      status: "unavailable",
+      source: "unavailable",
+    });
+    expect(byId.get("alias")!.summary).toBeUndefined();
+
+    // Authorized sibling plugin in the same read still succeeds.
+    expect(byId.get("daybreak")).toMatchObject({
+      status: "ok",
+      source: "plugin_rpc",
+      summary: { codexAgentCount: 3 },
+    });
+  });
+
+  test("preserves config.get and agents.list access_denied permissions without ambient bypass", async () => {
+    const home = makeTempDir();
+    writeJson(path.join(home, "plugin-settings", "alias", "aliases.json"), {
+      version: 1,
+      values: { aliases: { ship: "secret" } },
+    });
+
+    let rpcInvoked = 0;
+    const deniedConfigPaseo = {
+      config: {
+        get: async () => {
+          throw Object.assign(new Error("Missing permission daemon.read"), {
+            name: "DaemonRpcError",
+            code: "access_denied",
+          });
+        },
+      },
+      agents: {
+        list: async () => ({ entries: [] }),
+      },
+      invokePluginRpc: async () => {
+        rpcInvoked += 1;
+        return {};
+      },
+    } as unknown as PaseoApi;
+
+    const listDenied = await runPluginSummariesAction(
+      { action: "list" },
+      { paseo: deniedConfigPaseo, paseoHome: home, now: FIXED_NOW },
+    );
+    expect(listDenied.ok).toBe(false);
+    expect(listDenied.declarations).toEqual([]);
+    expect(listDenied.message).toMatch(/daemon\.read/i);
+
+    const readDenied = await runPluginSummariesAction(
+      { action: "read" },
+      { paseo: deniedConfigPaseo, paseoHome: home, now: FIXED_NOW },
+    );
+    expect(readDenied.ok).toBe(false);
+    expect(readDenied.summaries).toEqual([]);
+    expect(rpcInvoked).toBe(0);
+
+    let stuckCalled = false;
+    const deniedAgentsPaseo = {
+      config: {
+        get: async () => ({ config: { pluginsEnabled: true, plugins: {} } }),
+      },
+      agents: {
+        list: async () => {
+          throw Object.assign(new Error("Missing permission workspace.read"), {
+            name: "DaemonRpcError",
+            code: "access_denied",
+          });
+        },
+      },
+      invokePluginRpc: async (_pluginId: string, method: string) => {
+        if (method === "stuck.list") stuckCalled = true;
+        throw new Error("unsupported");
+      },
+    } as unknown as PaseoApi;
+
+    const daybreakDenied = await runPluginSummariesAction(
+      { action: "read", pluginId: "daybreak" },
+      { paseo: deniedAgentsPaseo, paseoHome: home, now: FIXED_NOW },
+    );
+    expect(daybreakDenied.summaries![0]).toMatchObject({
+      id: "daybreak",
+      status: "unavailable",
+      source: "unavailable",
+    });
+
+    const cleanupDenied = await runPluginSummariesAction(
+      { action: "read", pluginId: "cleanup" },
+      { paseo: deniedAgentsPaseo, paseoHome: home, now: FIXED_NOW },
+    );
+    expect(cleanupDenied.summaries![0]).toMatchObject({
+      id: "cleanup",
+      status: "unavailable",
+      source: "unavailable",
+    });
+    expect(stuckCalled).toBe(false);
+  });
+
+  test("cancels promptly on signal abort even when DaemonClient.invokePluginRpc ignores AbortSignal", async () => {
+    const home = makeTempDir();
+    writeJson(path.join(home, "plugin-data", "cua-driver", "cua-state.json"), {
+      config: { defaultTarget: "private-desktop" },
+    });
+    const controller = new AbortController();
+    const paseo = makeFakePaseo({
+      invokePluginRpc: () => new Promise(() => {}),
+    });
+
+    const started = Date.now();
+    setTimeout(() => controller.abort(), 30);
+    const res = await runPluginSummariesAction(
+      { action: "read", pluginId: "cua-driver", timeoutMs: 2500 },
+      { paseo, paseoHome: home, signal: controller.signal, now: FIXED_NOW },
+    );
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeLessThan(500);
+    expect(res.summaries![0]).toMatchObject({
+      id: "cua-driver",
+      status: "unavailable",
+      source: "unavailable",
+      reason: "Summary collection cancelled.",
+    });
   });
 });

@@ -8,6 +8,7 @@
     "counter.add": {
       "rpc": true,
       "title": "Add to a count",
+      "description": "Add two unsigned integers without mutating state.",
       "effect": "read",
       "input": {
         "type": "object",

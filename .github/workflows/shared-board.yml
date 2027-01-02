@@ -11,12 +11,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: board-aot-${{ github.ref }}
+  group: board-native-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   native:
-    name: Board AOT (${{ matrix.target }})
+    name: Native board (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
@@ -35,114 +35,17 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          submodules: ${{ runner.os == 'Linux' }}
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: hexuai/hexu-server
-          ref: 9c6923ced4a77676a4dccb1356085903f13a4b20
-          path: .deps/hexu-server
-          persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: hexuai/hexu-paseo
-          ref: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
-          path: .deps/hexu-paseo
-          persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version: "1.27.5"
           cache-dependency-path: plugins/shared-board/transport/go.sum
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "24.22.3"
-      - name: Test transport
+      - name: Build and test the native transport
         working-directory: plugins/shared-board/transport
-        run: CGO_ENABLED=0 go test -trimpath -mod=readonly ./...
+        run: |
+          test ! -e ../paseo-plugin.json
+          CGO_ENABLED=0 go test -trimpath -mod=readonly ./...
+          CGO_ENABLED=0 go build -trimpath -mod=readonly -o hexu-shared-board.exe .
+          printf '%s\n' '{"action":"list","workspace":"test"}' | ./hexu-shared-board.exe "$RUNNER_TEMP" | grep -F '"boards":[]'
       - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libuv1-dev libssl-dev libbrotli-dev libzstd-dev libsqlite3-dev
-          archive="$RUNNER_TEMP/zig-0.17.1.tar.xz"
-          (
-            tmp=$(mktemp "$archive.XXXXXX")
-            trap 'rm -f -- "$tmp"' EXIT
-            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-              --connect-timeout 15 --max-time 180 --retry-max-time 180 \
-              https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o "$tmp"
-            printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a "$tmp" | sha256sum -c -
-            mv -f "$tmp" "$archive"
-          )
-          tar xf "$archive"
-          echo "$PWD/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
-      - if: runner.os == 'macOS'
-        run: |
-          # Intel runners may rebuild the entire dependency chain on upgrade.
-          for formula in libuv openssl@3 brotli zstd pkgconf; do
-            if ! brew list --versions "$formula" >/dev/null; then
-              brew install "$formula"
-            fi
-          done
-          mkdir -p "$RUNNER_TEMP/pkgconfig"
-          printf '%s\n' 'Name: zlib' 'Description: System zlib' 'Version: 1.2.12' 'Libs: -lz' > "$RUNNER_TEMP/pkgconfig/zlib.pc"
-          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" >> "$GITHUB_ENV"
-      - if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
-        with:
-          msystem: CLANG64
-          path-type: inherit
-          install: >-
-            make unzip
-            mingw-w64-clang-x86_64-clang
-            mingw-w64-clang-x86_64-pkgconf
-            mingw-w64-clang-x86_64-libuv
-            mingw-w64-clang-x86_64-openssl
-            mingw-w64-clang-x86_64-brotli
-            mingw-w64-clang-x86_64-zstd
-            mingw-w64-clang-x86_64-zlib
-            mingw-w64-clang-x86_64-sqlite3
-      - if: runner.os == 'Windows'
-        shell: msys2 {0}
-        run: |
-          clang64=$(cygpath -m /clang64)
-          printf '%s\n%s\n' "$(cygpath -w /clang64/bin)" "$(cygpath -w /usr/bin)" >> "$GITHUB_PATH"
-          printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\nPKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64" "$clang64" "$clang64" >> "$GITHUB_ENV"
-      - name: Compile staged client, server and helper
-        working-directory: .deps/hexu-server
-        env:
-          NODE_OPTIONS: --max-old-space-size=6144
-          PORFFOR_JOBS: "3"
-        run: |
-          set -eu
-          make porffor-deps
-          make porffor-build LINKED_LIB=
-          mkdir -p inputs cache
-          cp -R ../../plugins/shared-board inputs/
-          node scripts/stage-bundled-plugins.ts inputs release/plugins
-          node ../hexu-paseo/packages/server/scripts/build-plugin-runtime.mjs --outdir release/plugin-runtime --porffor-deps cache --revision "$(cat porffor-revision)"
-          node scripts/precompile-bundled-plugins.ts release inputs
-          ls -l release/aot-plugins release/plugin-runtime/prebuilt
-          node ../../plugins/shared-board/tests/artifacts.mjs release ${{ matrix.target }}
-          node ../../plugins/shared-board/tests/native-server.mjs release
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: "1.3.12"
-      - name: Check plugin staging and precompilation
-        if: runner.os == 'Linux'
-        working-directory: .deps/hexu-server
-        env:
-          HEXU_PLUGINS_DIR: ${{ github.workspace }}/plugins
-        run: bun test scripts/bundled-plugins.test.ts scripts/precompile-bundled-plugins.test.ts
-      - name: Test bridge and transport with race detection
-        if: runner.os == 'Linux'
-        working-directory: plugins/shared-board
-        run: |
-          HEXU_SHARED_BOARD_BIN="$GITHUB_WORKSPACE/.deps/hexu-server/release/plugin-runtime/prebuilt/hexu-shared-board" bun tests/bridge.ts
-          cd transport && go test -race -mod=readonly ./...
-      - name: Render consent and safety controls in the native client
-        run: |
-          for library in .deps/hexu-server/release/aot-plugins/shared-board.v1-*; do
-            case "$library" in
-              *.so|*.dll|*.dylib) exec bun plugins/shared-board/tests/native-client.ts "$library" ;;
-            esac
-          done
-          exit 1
+        working-directory: plugins/shared-board/transport
+        run: go test -race -mod=readonly ./...

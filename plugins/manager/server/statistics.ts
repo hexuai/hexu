@@ -25,9 +25,9 @@ const RANGE_SECONDS: Record<Exclude<RangePreset, "all">, number> = {
   "90d": 90 * 86_400,
 };
 
-// Matches native/hexu-ui/src/statistics/prices.rs.
-const PRICE_STEPS = [32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000] as const;
-const PRICE_MAKERS = [
+// Matches hexu-core/crates/hexu-usage-api/src/tiers.rs and hexu-ui/src/statistics/prices.rs.
+export const PRICE_STEPS = [32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000] as const;
+export const PRICE_MAKERS = [
   "anthropic",
   "openai",
   "google",
@@ -43,13 +43,13 @@ const PRICE_MAKERS = [
   "stepfun",
   "nvidia",
 ] as const;
-const PRICE_RESELLERS = ["opencode", "opencode-go", "openrouter"] as const;
-const MODEL_ALIASES: Record<string, string> = {
+export const PRICE_RESELLERS = ["opencode", "opencode-go", "openrouter"] as const;
+export const MODEL_ALIASES: Readonly<Record<string, string>> = {
   "gemini-4-helium": "gemini-helium",
 };
-const HOUR_CACHE_MULT = 2.0;
-const US_ONLY_MULT = 1.1;
-const SEARCH_USD = 0.01;
+export const HOUR_CACHE_MULT = 2.0;
+export const US_ONLY_MULT = 1.1;
+export const SEARCH_USD = 0.01;
 
 const ALLOWED_TABLES = new Set(["usage", "contexts", "agents", "projects"]);
 const USAGE_METRIC_COLS = [
@@ -68,14 +68,14 @@ const USAGE_METRIC_COLS = [
 ] as const;
 type UsageMetricCol = (typeof USAGE_METRIC_COLS)[number];
 
-interface Rates {
+export interface Rates {
   input: number;
   output: number;
   cache_read?: number;
   cache_write?: number;
 }
 
-interface ModelPrice {
+export interface ModelPrice {
   base: Rates;
   tiers: Array<{ size: number; rates: Rates }>;
   isAnthropic: boolean;
@@ -149,8 +149,50 @@ export function resolveHexuUiStateDir(
   return isAbsolute(home) ? join(home, ".hexu", "ui") : null;
 }
 
-function roundUsd(value: number): number {
-  return Math.round(value * 1_000_000) / 1_000_000;
+export function roundUsd(value: number): number {
+  const rounded = Math.round(value * 1_000_000) / 1_000_000;
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function sizeClass(promptTokens: number): number {
+  if (!Number.isFinite(promptTokens) || promptTokens <= 0) return 0;
+  let cls = 0;
+  for (const step of PRICE_STEPS) {
+    if (promptTokens > step) cls += 1;
+  }
+  return cls;
+}
+
+export function thresholdForSizeClass(cls: number): number | null {
+  if (!Number.isInteger(cls) || cls <= 0 || cls > PRICE_STEPS.length) return null;
+  return PRICE_STEPS[cls - 1]!;
+}
+
+export function isValidRates(rates: Rates): boolean {
+  const ok = (value: number) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (!ok(rates.input) || !ok(rates.output)) return false;
+  if (rates.cache_read !== undefined && !ok(rates.cache_read)) return false;
+  if (rates.cache_write !== undefined && !ok(rates.cache_write)) return false;
+  return true;
+}
+
+export function selectTierRates(
+  base: Rates,
+  tiers: ReadonlyArray<{ size: number; rates: Rates }>,
+  cls: number,
+): Rates {
+  const above = thresholdForSizeClass(cls);
+  if (above === null) return base;
+  let bestIdx = -1;
+  let bestSize = -1;
+  for (let i = 0; i < tiers.length; i += 1) {
+    const tier = tiers[i]!;
+    if (tier.size <= above && (bestIdx < 0 || tier.size >= bestSize)) {
+      bestIdx = i;
+      bestSize = tier.size;
+    }
+  }
+  return bestIdx >= 0 ? tiers[bestIdx]!.rates : base;
 }
 
 function isoFromSeconds(seconds: number): string {
@@ -201,15 +243,21 @@ function normalizeRates(raw: {
   cache_write?: number;
 } | undefined): Rates | null {
   if (!raw || typeof raw !== "object") return null;
-  const input = typeof raw.input === "number" && Number.isFinite(raw.input) ? raw.input : 0;
-  const output = typeof raw.output === "number" && Number.isFinite(raw.output) ? raw.output : 0;
-  const rates: Rates = { input, output };
-  if (typeof raw.cache_read === "number" && Number.isFinite(raw.cache_read)) {
-    rates.cache_read = raw.cache_read;
+  const parseRate = (val: unknown, fallback?: number): number | null | undefined => {
+    if (val === undefined || val === null) return fallback;
+    if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return null;
+    return val === 0 ? 0 : val;
+  };
+  const input = parseRate(raw.input, 0);
+  const output = parseRate(raw.output, 0);
+  const cacheRead = parseRate(raw.cache_read, undefined);
+  const cacheWrite = parseRate(raw.cache_write, undefined);
+  if (input === null || output === null || cacheRead === null || cacheWrite === null) {
+    return null;
   }
-  if (typeof raw.cache_write === "number" && Number.isFinite(raw.cache_write)) {
-    rates.cache_write = raw.cache_write;
-  }
+  const rates: Rates = { input: input!, output: output! };
+  if (cacheRead !== undefined) rates.cache_read = cacheRead;
+  if (cacheWrite !== undefined) rates.cache_write = cacheWrite;
   return rates;
 }
 
@@ -220,8 +268,14 @@ function isFreeRate(rates: Rates): boolean {
 function withoutModelSuffix(model: string): string {
   const bracket = model.indexOf("[");
   const base = bracket >= 0 ? model.slice(0, bracket) : model;
-  const match = base.match(/^(.*)[-@](\d{8})$/);
-  return match ? match[1]! : base;
+  const sepIdx = Math.max(base.lastIndexOf("-"), base.lastIndexOf("@"));
+  if (sepIdx > 0) {
+    const suffix = base.slice(sepIdx + 1);
+    if (suffix.length === 8 && /^[0-9]{8}$/.test(suffix)) {
+      return base.slice(0, sepIdx);
+    }
+  }
+  return base;
 }
 
 function loadPriceTable(pricesPath: string | null): PriceTable {
@@ -271,9 +325,12 @@ function lookupRawModel(
   vendor: string,
   model: string,
 ): RawPriceModel | null {
+  if (!Object.hasOwn(table.vendors, vendor)) return null;
   const models = table.vendors[vendor]?.models;
   if (!models || typeof models !== "object") return null;
-  const entry = models[model] ?? models[withoutModelSuffix(model)];
+  const direct = Object.hasOwn(models, model) ? models[model] : undefined;
+  const stripped = withoutModelSuffix(model);
+  const entry = direct ?? (Object.hasOwn(models, stripped) ? models[stripped] : undefined);
   return entry?.cost ? entry : null;
 }
 
@@ -292,7 +349,10 @@ function toModelPrice(entry: RawPriceModel, vendor: string, fast: boolean): Mode
     for (const tier of entry.cost.tiers) {
       if (tier?.tier?.type !== "context" || typeof tier.tier.size !== "number") continue;
       const rates = normalizeRates(tier);
-      if (rates) tiers.push({ size: tier.tier.size, rates });
+      tiers.push({
+        size: tier.tier.size,
+        rates: rates ?? { input: Number.NaN, output: Number.NaN },
+      });
     }
     tiers.sort((a, b) => a.size - b.size);
   }
@@ -306,7 +366,7 @@ function findModelPrice(
   fast: boolean,
 ): ModelPrice | null {
   if (table.status !== "ok" || !model) return null;
-  const aliased = MODEL_ALIASES[model] ?? model;
+  const aliased = Object.hasOwn(MODEL_ALIASES, model) ? MODEL_ALIASES[model]! : model;
   const slash = aliased.lastIndexOf("/");
   const bare = slash >= 0 ? aliased.slice(slash + 1) : aliased;
   const candidates = [vendor, ...PRICE_MAKERS, ...PRICE_RESELLERS];
@@ -333,7 +393,7 @@ function findModelPrice(
   return freeMatch;
 }
 
-interface RowCostInput {
+export interface RowCostInput {
   input: number;
   cacheRead: number;
   cacheWrite: number;
@@ -346,34 +406,79 @@ interface RowCostInput {
   usOnly: boolean;
 }
 
-function computeRowDollars(price: ModelPrice, row: RowCostInput): { total: number; saved: number } {
-  const stepIndex = row.sizeClass - 1;
-  const above = stepIndex >= 0 ? PRICE_STEPS[stepIndex] : undefined;
-  let rates = price.base;
-  if (above !== undefined) {
-    for (let i = price.tiers.length - 1; i >= 0; i -= 1) {
-      if (price.tiers[i]!.size <= above) {
-        rates = price.tiers[i]!.rates;
-        break;
-      }
-    }
-  }
+export interface PricedRowResult {
+  status: "priced" | "reported_fallback" | "unpriced";
+  totalUsd: number;
+  savedUsd: number;
+  unpricedRequests: number;
+}
+
+export function computeRowDollars(
+  price: ModelPrice,
+  row: RowCostInput,
+): { total: number; saved: number } | null {
+  const rates = selectTierRates(price.base, price.tiers, row.sizeClass);
+  if (!isValidRates(rates)) return null;
   const factor = (row.usOnly && price.isAnthropic ? US_ONLY_MULT : 1.0) / 1_000_000;
-  const tokenCost = (tokens: number, rate: number) => tokens * rate * factor;
+  const tokenCost = (tokens: number, rate: number) => {
+    const v = tokens * rate * factor;
+    return v === 0 ? 0 : v;
+  };
   const writeRate = rates.cache_write ?? rates.input;
   const hourRate = price.isAnthropic ? rates.input * HOUR_CACHE_MULT : writeRate;
   const cacheReadCost = tokenCost(row.cacheRead, rates.cache_read ?? rates.input);
   const cacheWriteCost =
     tokenCost(row.cacheWrite, writeRate) + tokenCost(row.cacheWriteHour, hourRate);
   const cachedTokens = row.cacheRead + row.cacheWrite + row.cacheWriteHour;
+  const searchesCost = price.isAnthropic ? row.searches * SEARCH_USD : 0;
   const total =
     tokenCost(row.input, rates.input) +
     cacheReadCost +
     cacheWriteCost +
     tokenCost(row.output, rates.output) +
-    (price.isAnthropic ? row.searches * SEARCH_USD : 0);
+    searchesCost;
   const saved = tokenCost(cachedTokens, rates.input) - cacheReadCost - cacheWriteCost;
-  return { total, saved };
+  if (!Number.isFinite(total) || !Number.isFinite(saved)) return null;
+  return {
+    total: total === 0 ? 0 : total,
+    saved: saved === 0 ? 0 : saved,
+  };
+}
+
+export function priceRow(price: ModelPrice | null, row: RowCostInput): PricedRowResult {
+  if (price) {
+    const computed = computeRowDollars(price, row);
+    if (computed) {
+      return {
+        status: "priced",
+        totalUsd: computed.total,
+        savedUsd: computed.saved,
+        unpricedRequests: 0,
+      };
+    }
+  }
+  if (row.reported > 0) {
+    return {
+      status: "reported_fallback",
+      totalUsd: row.reported / 1_000_000,
+      savedUsd: 0,
+      unpricedRequests: 0,
+    };
+  }
+  return {
+    status: "unpriced",
+    totalUsd: 0,
+    savedUsd: 0,
+    unpricedRequests: row.requests,
+  };
+}
+
+export function isCostUnavailable(
+  unpricedRequests: number,
+  pricedRows: number,
+  reportedUnpricedRows: number,
+): boolean {
+  return unpricedRequests > 0 && pricedRows === 0 && reportedUnpricedRows === 0;
 }
 
 function unavailableTokens() {
@@ -469,8 +574,11 @@ function finalizeMetrics(acc: Accumulator, avail: MetricAvailability) {
   const reportedUsd: MetricValue = avail.has("reported")
     ? roundUsd(acc.reported / 1_000_000)
     : "unavailable";
-  const hasOnlyUnpricedRequests =
-    acc.unpricedRequests > 0 && acc.pricedRows === 0 && acc.reportedUnpricedRows === 0;
+  const hasOnlyUnpricedRequests = isCostUnavailable(
+    acc.unpricedRequests,
+    acc.pricedRows,
+    acc.reportedUnpricedRows,
+  );
   const estimatedUsd: MetricValue =
     avail.hasPriceTable && avail.canEstimateCost && !hasOnlyUnpricedRequests
       ? roundUsd(acc.estimatedUsd)
@@ -1089,17 +1197,12 @@ export function queryStatistics(
       let isReportedUnpriced = false;
       let rowUnpricedRequests = 0;
       if (avail.hasPriceTable && avail.canEstimateCost) {
-        if (price) {
-          const computed = computeRowDollars(price, rowCostInput);
-          rowEst = computed.total;
-          rowSaved = computed.saved;
-          isPriced = true;
-        } else if (reported > 0) {
-          rowEst = reported / 1_000_000;
-          isReportedUnpriced = true;
-        } else {
-          rowUnpricedRequests = requests;
-        }
+        const priced = priceRow(price, rowCostInput);
+        rowEst = priced.totalUsd;
+        rowSaved = priced.savedUsd;
+        isPriced = priced.status === "priced";
+        isReportedUnpriced = priced.status === "reported_fallback";
+        rowUnpricedRequests = priced.unpricedRequests;
       }
 
       const sessionKey = session ? `${provider}\0${session}` : "";

@@ -273,7 +273,7 @@ Confirm:
 2. Open `hexu-ui` (`open -a hexu` on macOS). All existing workspaces, agents, conversation histories, and paired remote hosts appear without re-pairing.
 3. Bundled plugins start cleanly with zero runtime native compilation (`~/.hexu/server/paseo/native-plugins` stays empty).
 4. Open Manager chat and confirm your saved memories from `~/.hexu/server/paseo/plugin-data/manager/memory.json` are present.
-5. Note on `hexu-server`: `hexu-server --version` reports the underlying Paseo backend version (`0.23.2` on `v1.0.0`, `0.23.3` on `v1.0.3+`), while `hexu status` tracks the `hexu-server` release. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
+5. Note on `hexu-server`: `hexu-server --version` reports the underlying Paseo backend version (`0.23.2` on `v1.0.0`, `0.23.3` on `v1.0.3+`), while `hexu status` tracks the `hexu-server` release. `agent-freeze` and `parquet` remain off by default until you enable them.
 
 ---
 

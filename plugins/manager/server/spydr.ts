@@ -85,17 +85,70 @@ export function summarizeSpydrRuns(runs: readonly SpydrRunSummary[]): SpydrSumma
   };
 }
 
+function normalizeWorkspaceId(workspaceId: string | null | undefined): string | null {
+  if (typeof workspaceId !== "string") return null;
+  const trimmed = workspaceId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isWorkspaceInScope(
+  workspaceId: string | null | undefined,
+  visibleWorkspaceIds: ReadonlySet<string>,
+  resolvedWorkspaceId: string | null = null,
+): boolean {
+  const wsId = normalizeWorkspaceId(workspaceId);
+  if (!wsId) return false;
+  if (resolvedWorkspaceId !== null) return wsId === resolvedWorkspaceId;
+  return visibleWorkspaceIds.has(wsId);
+}
+
+function scopeSelectionToRuns(
+  runs: readonly SpydrRunSummary[],
+  activeRunId: number | null,
+  selectedTaskId: number | null,
+): { activeRunId: number | null; selectedTaskId: number | null } {
+  const scopedActiveRunId =
+    activeRunId !== null && runs.some((run) => run.id === activeRunId) ? activeRunId : null;
+  const scopedSelectedTaskId =
+    selectedTaskId !== null &&
+    (findTaskInRuns(runs, selectedTaskId) !== null ||
+      runs.some((run) => run.id === selectedTaskId))
+      ? selectedTaskId
+      : null;
+  return {
+    activeRunId: scopedActiveRunId,
+    selectedTaskId: scopedSelectedTaskId,
+  };
+}
+
+function scopeDraftToWorkspaces(
+  draft: SpydrDraft | null,
+  visibleWorkspaceIds: ReadonlySet<string>,
+  resolvedWorkspaceId: string | null = null,
+): SpydrDraft | null {
+  if (!draft) return null;
+  if (!isWorkspaceInScope(draft.workspaceId, visibleWorkspaceIds, resolvedWorkspaceId)) {
+    return null;
+  }
+  const wsId = normalizeWorkspaceId(draft.workspaceId);
+  return wsId === draft.workspaceId ? draft : { ...draft, workspaceId: wsId };
+}
+
 export function enrichSpydrRuns(
   runs: readonly SpydrRunSummary[],
   workspaceNames: ReadonlyMap<string, string>,
 ): SpydrRunSummary[] {
-  return runs.map((run) => ({
-    ...run,
-    workspaceName:
-      run.workspaceId && workspaceNames.has(run.workspaceId)
-        ? (workspaceNames.get(run.workspaceId) ?? null)
-        : (run.workspaceName ?? null),
-  }));
+  return runs.map((run) => {
+    const workspaceId = normalizeWorkspaceId(run.workspaceId);
+    return {
+      ...run,
+      workspaceId,
+      workspaceName:
+        workspaceId && workspaceNames.has(workspaceId)
+          ? (workspaceNames.get(workspaceId) ?? null)
+          : (run.workspaceName ?? null),
+    };
+  });
 }
 
 export function extractFallbackSpydrAgents(
@@ -109,13 +162,15 @@ export function extractFallbackSpydrAgents(
     if (typeof raw.archivedAt === "string" && raw.archivedAt.trim()) continue;
     const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : null;
     if (!title || !title.toLowerCase().startsWith(HIVE_TITLE_PREFIX)) continue;
-    const workspaceId =
-      typeof raw.workspaceId === "string" && raw.workspaceId.trim() ? raw.workspaceId.trim() : null;
+    const workspaceId = normalizeWorkspaceId(
+      typeof raw.workspaceId === "string" ? raw.workspaceId : null,
+    );
+    if (!workspaceId || !workspaceNames.has(workspaceId)) continue;
     out.push({
       agentId: id,
       title,
       workspaceId,
-      workspaceName: workspaceId ? (workspaceNames.get(workspaceId) ?? null) : null,
+      workspaceName: workspaceNames.get(workspaceId) ?? null,
       parentAgentId: extractParentAgentId(raw),
       status: typeof raw.status === "string" ? raw.status : "unknown",
       provider: typeof raw.provider === "string" ? raw.provider : "",
@@ -141,6 +196,11 @@ export function buildSpydrContextSection(
   runs: SpydrRunSummary[];
   fallbackAgents: AgentTargetSummary[];
 } {
+  const visibleWorkspaceIds = new Set(workspaceNames.keys());
+  const scopedFallbackAgents = fallbackAgents.filter((agent) =>
+    isWorkspaceInScope(agent.workspaceId, visibleWorkspaceIds),
+  );
+
   if (!spydrState) {
     return {
       uiConnected: false,
@@ -153,36 +213,33 @@ export function buildSpydrContextSection(
       settings: null,
       draft: null,
       runs: [],
-      fallbackAgents: [...fallbackAgents],
+      fallbackAgents: scopedFallbackAgents,
     };
   }
 
-  const runs = enrichSpydrRuns(spydrState.runs, workspaceNames);
-  const computed = summarizeSpydrRuns(runs);
-  const summary: SpydrSummary = {
-    ...computed,
-    totalRuns: Math.max(computed.totalRuns, spydrState.totalRunCount),
-    totalTasks: Math.max(computed.totalTasks, spydrState.totalTaskCount),
-    awaitingApprovalCount: Math.max(
-      computed.awaitingApprovalCount,
-      spydrState.awaitingApprovalCount,
-    ),
-    activeCallCount: Math.max(computed.activeCallCount, spydrState.activeCallCount),
-    queuedCallCount: Math.max(computed.queuedCallCount, spydrState.queuedCallCount),
-  };
+  const runs = enrichSpydrRuns(spydrState.runs, workspaceNames).filter((run) =>
+    isWorkspaceInScope(run.workspaceId, visibleWorkspaceIds),
+  );
+  const summary = summarizeSpydrRuns(runs);
+  const { activeRunId, selectedTaskId } = scopeSelectionToRuns(
+    runs,
+    spydrState.activeRunId,
+    spydrState.selectedTaskId,
+  );
+  const draft = scopeDraftToWorkspaces(spydrState.draft ?? null, visibleWorkspaceIds);
 
   return {
     uiConnected: true,
     enabled: spydrState.enabled,
     elsewhere: spydrState.elsewhere,
     screen: spydrState.screen,
-    activeRunId: spydrState.activeRunId,
-    selectedTaskId: spydrState.selectedTaskId,
+    activeRunId,
+    selectedTaskId,
     summary,
     settings: spydrState.settings ?? null,
-    draft: spydrState.draft ?? null,
+    draft,
     runs,
-    fallbackAgents: [...fallbackAgents],
+    fallbackAgents: scopedFallbackAgents,
   };
 }
 
@@ -396,6 +453,7 @@ export async function listSpydrAction(
   draft: SpydrDraft | null;
   runs: SpydrRunSummary[];
   fallbackAgents: AgentTargetSummary[];
+  updatedAt: string | null;
   message: string;
 }> {
   const [workspaces, rawAgents] = await Promise.all([
@@ -404,13 +462,16 @@ export async function listSpydrAction(
   ]);
   const workspaceNames = new Map<string, string>();
   for (const ws of workspaces) workspaceNames.set(ws.id, ws.displayLabel);
+  const visibleWorkspaceIds = new Set(workspaceNames.keys());
 
   const wsRes = resolveWorkspaceFromList(workspaces, {
     workspaceId: input.workspaceId,
     workspace: input.workspace,
   });
 
-  const spydrState = bridge.getUiState()?.hive ?? null;
+  const uiState = bridge.getUiState();
+  const spydrState = uiState?.hive ?? null;
+  const updatedAt = spydrState ? (uiState?.updatedAt ?? bridge.getUiStateUpdatedAt() ?? null) : null;
   const fallbackAgents = extractFallbackSpydrAgents(rawAgents, workspaceNames);
 
   if (wsRes.status === "ambiguous") {
@@ -421,15 +482,16 @@ export async function listSpydrAction(
       enabled: spydrState?.enabled ?? true,
       elsewhere: spydrState?.elsewhere ?? false,
       screen: spydrState?.screen ?? null,
-      activeRunId: spydrState?.activeRunId ?? null,
-      selectedTaskId: spydrState?.selectedTaskId ?? null,
+      activeRunId: null,
+      selectedTaskId: null,
       workspace: null,
       ambiguousWorkspaces: wsRes.candidates,
       summary: emptySpydrSummary(),
       settings: spydrState?.settings ?? null,
-      draft: spydrState?.draft ?? null,
+      draft: null,
       runs: [],
-      fallbackAgents,
+      fallbackAgents: [],
+      updatedAt,
       message: `Workspace "${wsRes.query}" matched multiple workspaces: ${names}. Specify the exact workspaceId.`,
     };
   }
@@ -440,15 +502,16 @@ export async function listSpydrAction(
       enabled: spydrState?.enabled ?? true,
       elsewhere: spydrState?.elsewhere ?? false,
       screen: spydrState?.screen ?? null,
-      activeRunId: spydrState?.activeRunId ?? null,
-      selectedTaskId: spydrState?.selectedTaskId ?? null,
+      activeRunId: null,
+      selectedTaskId: null,
       workspace: null,
       ambiguousWorkspaces: [],
       summary: emptySpydrSummary(),
       settings: spydrState?.settings ?? null,
-      draft: spydrState?.draft ?? null,
+      draft: null,
       runs: [],
-      fallbackAgents,
+      fallbackAgents: [],
+      updatedAt,
       message: `No workspace matched "${wsRes.query}".`,
     };
   }
@@ -464,6 +527,12 @@ export async function listSpydrAction(
   }
 
   const summary = resolvedWs ? summarizeSpydrRuns(runs) : section.summary;
+  const { activeRunId, selectedTaskId } = resolvedWs
+    ? scopeSelectionToRuns(runs, section.activeRunId, section.selectedTaskId)
+    : { activeRunId: section.activeRunId, selectedTaskId: section.selectedTaskId };
+  const draft = resolvedWs
+    ? scopeDraftToWorkspaces(section.draft, visibleWorkspaceIds, resolvedWs.id)
+    : section.draft;
   const statusFilter: SpydrStatusFilter = input.status ?? "all";
   const qLower = input.query?.trim().toLowerCase() ?? "";
   let filtered = runs.filter(
@@ -497,15 +566,16 @@ export async function listSpydrAction(
     enabled: section.enabled,
     elsewhere: section.elsewhere,
     screen: section.screen,
-    activeRunId: section.activeRunId,
-    selectedTaskId: section.selectedTaskId,
+    activeRunId,
+    selectedTaskId,
     workspace: resolvedWs,
     ambiguousWorkspaces: [],
     summary,
     settings: section.settings,
-    draft: section.draft,
+    draft,
     runs: filtered,
     fallbackAgents: scopedFallback,
+    updatedAt,
     message,
   };
 }
@@ -599,7 +669,12 @@ export async function spydrActionHandler(
   const [workspaces] = await Promise.all([listAllWorkspaces(paseo)]);
   const workspaceNames = new Map<string, string>();
   for (const ws of workspaces) workspaceNames.set(ws.id, ws.displayLabel);
-  const runs = spydrState ? enrichSpydrRuns(spydrState.runs, workspaceNames) : [];
+  const visibleWorkspaceIds = new Set(workspaceNames.keys());
+  const runs = spydrState
+    ? enrichSpydrRuns(spydrState.runs, workspaceNames).filter((run) =>
+        isWorkspaceInScope(run.workspaceId, visibleWorkspaceIds),
+      )
+    : [];
 
   const wsRes = resolveWorkspaceFromList(workspaces, {
     workspaceId: input.workspaceId,

@@ -15,6 +15,8 @@ fn attach_parent_console_if_needed() {
 }
 
 fn main() {
+    installer::init_core_services();
+
     #[allow(
         deprecated,
         reason = "Use the same portable ring provider as hexu for HTTPS TLS"

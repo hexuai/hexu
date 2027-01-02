@@ -1,19 +1,23 @@
 ---
 name: hexu-help
-description: Answer questions about Hexu and Paseo compatibility, including setup, configuration, connectivity, providers, workspaces, updates, migration, logs, and troubleshooting. Use when a user asks how Hexu works, how to configure it, or why something is broken. To operate agents and workspaces through MCP or the CLI, use the hexu skill.
+description: Answer questions about hexu setup, configuration, connectivity, providers, workspaces, updates, migration, logs, troubleshooting, and Paseo compatibility. Use when a user asks how hexu works, how to configure it, or why something is broken. To operate agents and workspaces through MCP or the CLI, use the hexu skill.
 ---
 
-Answer directly, verify claims against checkout docs or live command output when available, and cite references. Input: user question, conversation, and skill arguments.
+Always write the product name `hexu` in lowercase, even in headings and at the start of sentences.
+
+Answer directly. Verify claims against checkout docs or live command output when available, and cite references. Input: user question, conversation, and skill arguments.
+
+**hexu** owns general CLI use and agent delegation. Use **hexu-board** for coordination, **hexu-manager** for Manager ops, **hexu-plugin** for the daemon plugin SDK, and **hexu-ui-plugin** for native rendering.
 
 ## Docs first
 
-In a Hexu checkout, read the owning guide before answering:
+In a hexu checkout, read the owning guide before answering:
 
 - `docs/guides/daemon.md`: `hexu` CLI, `hexu-server`, shared `~/.hexu/server/paseo` home, migration, updates, limits, SSH, local skills
 - `docs/guides/hexu-ui.md`: `hexu-ui`, connection, skills, Manager, settings
 - `docs/reference/backends.md`: daemon/UI compatibility, wire contracts
 
-Elsewhere, or for upstream Paseo: `hexu schema`, `hexu --help`, and <https://paseo.sh/llms.txt> (upstream protocol/docs).
+Elsewhere, or for Paseo: `hexu schema`, `hexu --help`, and <https://paseo.sh/llms.txt> (legacy protocol/docs).
 
 ## Then topology
 
@@ -25,7 +29,7 @@ Identify daemon and client before diagnosing versions, paths, providers, logs, u
    - **Remote / SSH / Docker:** daemon, home, provider CLIs, credentials, and workspaces live on that machine or container.
 2. **How the client reaches it:** local (`ws://127.0.0.1:6767/ws`), SSH tunnel (`hexu ssh`), relay, or direct LAN, VPN, or Tailscale.
 
-Record which host the user is viewing and its machine. Local `hexu status` describes the local daemon, maybe not the host visible in `hexu-ui`.
+Record which host the user is viewing and its machine. Local `hexu status` describes the local daemon, which may differ from the host visible in `hexu-ui`.
 
 ## Diagnose before changing state
 
@@ -52,21 +56,21 @@ Missing provider or `command not found`: run `paseo provider diagnostic <provide
 
 Defaults on the machine running the daemon or app (substitute status-reported homes):
 
-- Hexu CLI config: `~/.hexu/config.json`
-- Hexu UI state and settings: `~/.hexu/ui/`
+- CLI config: `~/.hexu/config.json`
+- `hexu-ui` state and settings: `~/.hexu/ui/`
 - Daemon home: `~/.hexu/server/paseo`, one folder with `~/.paseo` (either may be the link)
 - Daemon config: `~/.hexu/server/paseo/config.json`
 - Daemon log: `~/.hexu/server/paseo/daemon.log` (`hexu logs --lines 100`)
 - Agent records and timelines: `~/.hexu/server/paseo/paseo.db` (SQLite, open read-only)
 - Managed worktrees: `~/.hexu/server/paseo/worktrees/`
-- Hexu releases: `~/.local/opt/hexu/` (or `$HEXU_PREFIX/opt/hexu/`)
+- Releases: `~/.local/opt/hexu/` (or `$HEXU_PREFIX/opt/hexu/`)
 
 Read the narrowest useful log slice. Before sharing, redact credentials, pairing offers, tokens, passwords, and user codes.
 
 ## Skills and updates
 
 - Skill state: `hexu skills list --json`, `hexu skills update --check`.
-- Hexu writes `.hexu-managed-files.json` and recognizes legacy `.paseo-managed-files.json` installs (`paseo`, `paseo-*`, `paseo-tidy`).
+- hexu writes `.hexu-managed-files.json` and recognizes legacy `.paseo-managed-files.json` installs (`paseo`, `paseo-*`, `paseo-tidy`).
 - Update check without installing: `hexu update --check --json`.
 - Daemon rollback: `hexu releases`, then `hexu rollback` (get permission before restarting).
 
@@ -74,5 +78,5 @@ Read the narrowest useful log slice. Before sharing, redact credentials, pairing
 
 If unresolved, collect `hexu --version`, `hexu-server` version (`hexu status`), `hexu-ui` version, OS, install and connection methods, exact error, minimal reproduction, and a small redacted log excerpt.
 
-- Hexu: <https://github.com/hexuai/hexu/issues>
-- Upstream Paseo: <https://github.com/getpaseo/paseo/issues>
+- hexu: <https://github.com/hexuai/hexu/issues>
+- Paseo: <https://github.com/getpaseo/paseo/issues>

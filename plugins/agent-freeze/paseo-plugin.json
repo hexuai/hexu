@@ -7,6 +7,10 @@
     "assets/screenshot-status.png",
     "assets/screenshot-resume.png"
   ],
+  "managerSummary": {
+    "id": "agent-freeze",
+    "description": "Agent Freeze backend capabilities, watcher count, and saved freeze/checkpoint counts and storage totals."
+  },
   "experimental": true,
   "requirements": { "paseo": ">=0.23.0" },
   "build": [["cargo", "install", "--locked", "--path", "server"]]

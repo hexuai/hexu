@@ -73,7 +73,9 @@ pub fn parse_png_dimensions(png: &[u8]) -> Result<(u32, u32), String> {
     let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
     let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
     if width == 0 || height == 0 || width > 256 || height > 256 {
-        return Err(format!("PNG icon dimensions {width}x{height} out of range 1..=256"));
+        return Err(format!(
+            "PNG icon dimensions {width}x{height} out of range 1..=256"
+        ));
     }
     Ok((width, height))
 }
@@ -92,9 +94,8 @@ pub fn build_res(icons: &[&[u8]], meta: &VersionMeta<'_>) -> Result<Vec<u8>, Str
         dimensions.push(parse_png_dimensions(png)?);
     }
 
-    let mut res = Vec::with_capacity(
-        icons.iter().map(|bytes| bytes.len() + 64).sum::<usize>() + 2048,
-    );
+    let mut res =
+        Vec::with_capacity(icons.iter().map(|bytes| bytes.len() + 64).sum::<usize>() + 2048);
 
     // 32-byte empty resource header identifying a 32-bit Win32 `.res` file.
     write_resource(&mut res, 0, 0, 0, 0, &[]);
@@ -105,13 +106,34 @@ pub fn build_res(icons: &[&[u8]], meta: &VersionMeta<'_>) -> Result<Vec<u8>, Str
     }
 
     let group_icon = build_group_icon(icons, &dimensions);
-    write_resource(&mut res, RT_GROUP_ICON, 1, MEM_GROUP_ICON, LANG_EN_US, &group_icon);
+    write_resource(
+        &mut res,
+        RT_GROUP_ICON,
+        1,
+        MEM_GROUP_ICON,
+        LANG_EN_US,
+        &group_icon,
+    );
 
     let version_info = build_version_info(meta);
-    write_resource(&mut res, RT_VERSION, 1, MEM_VERSION, LANG_EN_US, &version_info);
+    write_resource(
+        &mut res,
+        RT_VERSION,
+        1,
+        MEM_VERSION,
+        LANG_EN_US,
+        &version_info,
+    );
 
     let manifest = build_manifest(meta);
-    write_resource(&mut res, RT_MANIFEST, 1, MEM_MANIFEST, LANG_EN_US, manifest.as_bytes());
+    write_resource(
+        &mut res,
+        RT_MANIFEST,
+        1,
+        MEM_MANIFEST,
+        LANG_EN_US,
+        manifest.as_bytes(),
+    );
 
     Ok(res)
 }
@@ -354,12 +376,16 @@ mod tests {
     }
 
     fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, String> {
-        let slice = bytes.get(offset..offset + 2).ok_or("unexpected EOF reading u16")?;
+        let slice = bytes
+            .get(offset..offset + 2)
+            .ok_or("unexpected EOF reading u16")?;
         Ok(u16::from_le_bytes([slice[0], slice[1]]))
     }
 
     fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
-        let slice = bytes.get(offset..offset + 4).ok_or("unexpected EOF reading u32")?;
+        let slice = bytes
+            .get(offset..offset + 4)
+            .ok_or("unexpected EOF reading u32")?;
         Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
     }
 
@@ -387,7 +413,9 @@ mod tests {
             let language_id = read_u16(bytes, cursor + 22)?;
             let data_start = cursor + header_size;
             let data_end = data_start + data_size;
-            let data = bytes.get(data_start..data_end).ok_or("resource payload truncated")?;
+            let data = bytes
+                .get(data_start..data_end)
+                .ok_or("resource payload truncated")?;
             entries.push(ParsedResource {
                 type_id,
                 name_id,
@@ -418,8 +446,16 @@ mod tests {
         let mut entries = Vec::with_capacity(count);
         for index in 0..count {
             let base = 6 + index * 14;
-            let width = if data[base] == 0 { 256 } else { u32::from(data[base]) };
-            let height = if data[base + 1] == 0 { 256 } else { u32::from(data[base + 1]) };
+            let width = if data[base] == 0 {
+                256
+            } else {
+                u32::from(data[base])
+            };
+            let height = if data[base + 1] == 0 {
+                256
+            } else {
+                u32::from(data[base + 1])
+            };
             entries.push(GroupIconEntry {
                 width,
                 height,
@@ -517,7 +553,8 @@ mod tests {
                                 return Err("invalid Translation Var header".into());
                             }
                             let val_at = k_end + align_up(k_end);
-                            translation = Some((read_u16(data, val_at)?, read_u16(data, val_at + 2)?));
+                            translation =
+                                Some((read_u16(data, val_at)?, read_u16(data, val_at + 2)?));
                         }
                         sub += var_len;
                         sub += align_up(sub);
@@ -529,8 +566,18 @@ mod tests {
         }
 
         Ok(ParsedVersionInfo {
-            file_version: [(fv_ms >> 16) as u16, fv_ms as u16, (fv_ls >> 16) as u16, fv_ls as u16],
-            product_version: [(pv_ms >> 16) as u16, pv_ms as u16, (pv_ls >> 16) as u16, pv_ls as u16],
+            file_version: [
+                (fv_ms >> 16) as u16,
+                fv_ms as u16,
+                (fv_ls >> 16) as u16,
+                fv_ls as u16,
+            ],
+            product_version: [
+                (pv_ms >> 16) as u16,
+                pv_ms as u16,
+                (pv_ls >> 16) as u16,
+                pv_ls as u16,
+            ],
             file_os,
             file_type,
             strings,
@@ -542,7 +589,10 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
         ICON_SIZES
             .iter()
-            .map(|size| std::fs::read(root.join(format!("{size}x{size}/hexu.png"))).expect("icon PNG exists"))
+            .map(|size| {
+                std::fs::read(root.join(format!("{size}x{size}/hexu.png")))
+                    .expect("icon PNG exists")
+            })
             .collect()
     }
 
@@ -602,17 +652,41 @@ mod tests {
         assert_eq!(parsed_version.file_os, VOS_NT_WINDOWS32);
         assert_eq!(parsed_version.file_type, VFT_APP);
         assert_eq!(parsed_version.translation, (LANG_EN_US, CODEPAGE_UNICODE));
-        assert_eq!(parsed_version.strings.get("ProductName").map(String::as_str), Some("hexu"));
         assert_eq!(
-            parsed_version.strings.get("FileDescription").map(String::as_str),
+            parsed_version
+                .strings
+                .get("ProductName")
+                .map(String::as_str),
+            Some("hexu")
+        );
+        assert_eq!(
+            parsed_version
+                .strings
+                .get("FileDescription")
+                .map(String::as_str),
             Some("hexu Desktop UI")
         );
         assert_eq!(
-            parsed_version.strings.get("OriginalFilename").map(String::as_str),
+            parsed_version
+                .strings
+                .get("OriginalFilename")
+                .map(String::as_str),
             Some("hexu-ui-windows-x64.exe")
         );
-        assert_eq!(parsed_version.strings.get("FileVersion").map(String::as_str), Some(version));
-        assert_eq!(parsed_version.strings.get("ProductVersion").map(String::as_str), Some(version));
+        assert_eq!(
+            parsed_version
+                .strings
+                .get("FileVersion")
+                .map(String::as_str),
+            Some(version)
+        );
+        assert_eq!(
+            parsed_version
+                .strings
+                .get("ProductVersion")
+                .map(String::as_str),
+            Some(version)
+        );
 
         let manifest_res = resources
             .iter()

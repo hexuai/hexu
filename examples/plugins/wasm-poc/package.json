@@ -1,4 +1,7 @@
 {
+  "name": "@hexu-examples/wasm-poc",
+  "version": "0.1.0",
+  "description": "Standalone WebAssembly UI and server example plugin.",
   "private": true,
   "type": "module"
 }

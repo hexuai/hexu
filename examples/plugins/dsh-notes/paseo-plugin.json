@@ -3,13 +3,25 @@
   "name": "DSH Notes",
   "description": "Example plugin written for the DSH browser adapter.",
   "managerActions": {
-    "notes.list": { "title": "List notes", "effect": "read", "route": "GET /notes" },
+    "notes.list": {
+      "title": "List notes",
+      "description": "List saved notes.",
+      "effect": "read",
+      "route": "GET /notes"
+    },
     "notes.add": {
       "title": "Add a note",
+      "description": "Add a note.",
+      "effect": "change",
       "route": "POST /notes",
       "input": { "type": "object", "properties": { "text": { "type": "string", "minLength": 1 } }, "required": ["text"] }
     },
-    "notes.clear": { "title": "Delete all notes", "route": "DELETE /notes" }
+    "notes.clear": {
+      "title": "Delete all notes",
+      "description": "Delete all notes.",
+      "effect": "change",
+      "route": "DELETE /notes"
+    }
   },
   "requirements": { "paseo": ">=0.22.4" }
 }

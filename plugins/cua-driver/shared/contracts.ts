@@ -321,8 +321,12 @@ export const sendInput = defineRpc({
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });
 
+export const CUA_SUMMARY_DESCRIPTION =
+  "Computer Use target, driver, private desktop, and takeover status.";
+
 export const managerSummary = defineRpc({
   name: "manager.summary",
+  permissions: ["daemon.manage"],
   input: z.object({}).default({}),
   output: z.object({
     version: z.literal(1),

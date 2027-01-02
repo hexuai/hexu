@@ -40,7 +40,12 @@ fn main() {
 fn github(program: &[u8]) -> MockGitHub {
     MockGitHub::serving(&[
         (CLI_REPO, "hexu-v1.0.0", "hexu-windows-x64.exe", program),
-        (UI_REPO, "hexu-ui-v1.2.0", "hexu-ui-windows-x64.exe", program),
+        (
+            UI_REPO,
+            "hexu-ui-v1.2.0",
+            "hexu-ui-windows-x64.exe",
+            program,
+        ),
         (
             SERVER_REPO,
             "hexu-server-v0.24.0-1",
@@ -83,7 +88,8 @@ fn a_running_program_never_lacks_its_name() {
             while !done.load(Ordering::Relaxed) {
                 looks += 1;
                 let found = target.symlink_metadata();
-                missing += u32::from(found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+                missing +=
+                    u32::from(found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
             }
             (looks, missing)
         });
@@ -231,8 +237,16 @@ fn installs_and_reinstalls_on_windows() {
     // A new home is a folder of hexu, and a later Paseo finds it through the junction.
     let server = home.join(".hexu").join("server").join("paseo");
     let paseo = home.join(".paseo");
-    assert!(fs::read_link(&server).is_err(), "{} is a link", server.display());
-    assert!(fs::read_link(&paseo).is_ok(), "no junction at {}", paseo.display());
+    assert!(
+        fs::read_link(&server).is_err(),
+        "{} is a link",
+        server.display()
+    );
+    assert!(
+        fs::read_link(&paseo).is_ok(),
+        "no junction at {}",
+        paseo.display()
+    );
     fs::write(paseo.join("marker"), "shared").unwrap();
     assert_eq!(fs::read_to_string(server.join("marker")).unwrap(), "shared");
     assert!(calls.contains(&server.display().to_string()), "{calls}");

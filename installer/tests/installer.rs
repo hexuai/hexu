@@ -12,9 +12,9 @@ use hexu_installer::{
 };
 #[cfg(unix)]
 use serde_json::json;
+use std::process::{Command, Stdio};
 #[cfg(unix)]
 use std::{collections::HashMap, fs, path::PathBuf, sync::atomic::AtomicBool};
-use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
 const INSTALLER_BIN: &str = env!("CARGO_BIN_EXE_hexu-installer");
@@ -33,7 +33,8 @@ fn fake_hexu_cli(marker_log: &std::path::Path) -> Vec<u8> {
 
 #[cfg(unix)]
 fn fake_hexu_ui() -> Vec<u8> {
-    b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo hexu-ui 1.2.0; exit 0; fi\nexit 0\n".to_vec()
+    b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo hexu-ui 1.2.0; exit 0; fi\nexit 0\n"
+        .to_vec()
 }
 
 #[cfg(unix)]
@@ -50,7 +51,8 @@ fn fake_hexud_unpacker() -> Vec<u8> {
 
 #[cfg(unix)]
 fn fake_hexu_server_standalone() -> Vec<u8> {
-    b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo hexu-server 0.24.0; exit 0; fi\nexit 1\n".to_vec()
+    b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo hexu-server 0.24.0; exit 0; fi\nexit 1\n"
+        .to_vec()
 }
 
 fn installer_cmd(tmp: &TempDir, github_url: &str, args: &[&str]) -> Command {
@@ -89,7 +91,10 @@ fn cli_flags_help_version_and_non_tty_guard() {
     assert!(help_text.contains("--yes"));
     assert!(help_text.contains("--no-launch"));
     assert!(help_text.contains("--dir"));
-    assert!(!tmp.path().join("prefix").exists(), "--help must not create files");
+    assert!(
+        !tmp.path().join("prefix").exists(),
+        "--help must not create files"
+    );
 
     let bad = installer_cmd(&tmp, "http://127.0.0.1:9", &["--bogus-flag"])
         .output()
@@ -118,9 +123,27 @@ fn end_to_end_installs_cli_ui_and_daemon_with_sha256_verification() {
     let daemon_asset = format!("hexud-{}", net::host());
 
     let mut files = HashMap::new();
-    add_asset(&mut files, CLI_REPO, "hexu-v1.0.0", &cli_asset, fake_hexu_cli(&cli_log));
-    add_asset(&mut files, UI_REPO, "hexu-ui-v1.2.0", ui_asset, fake_hexu_ui());
-    add_asset(&mut files, SERVER_REPO, "v0.23.2-hexu-5", &daemon_asset, fake_hexud_unpacker());
+    add_asset(
+        &mut files,
+        CLI_REPO,
+        "hexu-v1.0.0",
+        &cli_asset,
+        fake_hexu_cli(&cli_log),
+    );
+    add_asset(
+        &mut files,
+        UI_REPO,
+        "hexu-ui-v1.2.0",
+        ui_asset,
+        fake_hexu_ui(),
+    );
+    add_asset(
+        &mut files,
+        SERVER_REPO,
+        "v0.23.2-hexu-5",
+        &daemon_asset,
+        fake_hexud_unpacker(),
+    );
 
     let releases = HashMap::from([
         (
@@ -168,19 +191,29 @@ fn end_to_end_installs_cli_ui_and_daemon_with_sha256_verification() {
     assert!(bin_dir.join("hexud").symlink_metadata().is_err());
     assert!(bin_dir.join("hexu-ui").symlink_metadata().is_ok());
     // Foreign paseo stays untouched.
-    assert_eq!(fs::read_to_string(bin_dir.join("paseo")).unwrap(), "upstream paseo");
+    assert_eq!(
+        fs::read_to_string(bin_dir.join("paseo")).unwrap(),
+        "upstream paseo"
+    );
 
     let opt = prefix.join("opt/hexu");
-    assert_eq!(fs::read_to_string(opt.join("release")).unwrap().trim(), "v0.23.2-hexu-5");
+    assert_eq!(
+        fs::read_to_string(opt.join("release")).unwrap().trim(),
+        "v0.23.2-hexu-5"
+    );
     let current_dir = opt.join("current");
     assert!(current_dir.join("hexud").is_file());
     assert!(current_dir.join(ui_stored).is_file());
     assert_eq!(
-        fs::read_to_string(current_dir.join(".hexu-tag")).unwrap().trim(),
+        fs::read_to_string(current_dir.join(".hexu-tag"))
+            .unwrap()
+            .trim(),
         "v0.23.2-hexu-5"
     );
     assert_eq!(
-        fs::read_to_string(current_dir.join(".hexu-ui-tag")).unwrap().trim(),
+        fs::read_to_string(current_dir.join(".hexu-ui-tag"))
+            .unwrap()
+            .trim(),
         "hexu-ui-v1.2.0"
     );
 
@@ -199,11 +232,25 @@ fn rejects_tampered_sha256_without_installing_corrupt_binary() {
     let (ui_asset, _) = net::ui_asset().unwrap();
 
     let mut files = HashMap::new();
-    add_asset(&mut files, CLI_REPO, "hexu-v1.0.0", &cli_asset, fake_hexu_cli(&cli_log));
-    add_asset(&mut files, UI_REPO, "hexu-ui-v1.2.0", ui_asset, fake_hexu_ui());
+    add_asset(
+        &mut files,
+        CLI_REPO,
+        "hexu-v1.0.0",
+        &cli_asset,
+        fake_hexu_cli(&cli_log),
+    );
+    add_asset(
+        &mut files,
+        UI_REPO,
+        "hexu-ui-v1.2.0",
+        ui_asset,
+        fake_hexu_ui(),
+    );
     // Tamper with the UI binary bytes after computing its .sha256.
     files
-        .get_mut(&format!("/{UI_REPO}/releases/download/hexu-ui-v1.2.0/{ui_asset}"))
+        .get_mut(&format!(
+            "/{UI_REPO}/releases/download/hexu-ui-v1.2.0/{ui_asset}"
+        ))
         .unwrap()
         .extend_from_slice(b"# tampered");
 
@@ -226,7 +273,10 @@ fn rejects_tampered_sha256_without_installing_corrupt_binary() {
         .unwrap();
     assert!(!out.status.success(), "tampered download must fail");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("SHA-256 checksum mismatch"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("SHA-256 checksum mismatch"),
+        "stderr: {stderr}"
+    );
     assert!(!tmp.path().join("prefix/bin/hexu-ui").exists());
     assert!(!tmp.path().join("prefix/opt/hexu/hexu-ui").exists());
 }
@@ -240,8 +290,20 @@ fn handles_partial_availability_when_daemon_release_is_missing() {
     let (ui_asset, ui_stored) = net::ui_asset().unwrap();
 
     let mut files = HashMap::new();
-    add_asset(&mut files, CLI_REPO, "hexu-v1.0.0", &cli_asset, fake_hexu_cli(&cli_log));
-    add_asset(&mut files, UI_REPO, "hexu-ui-v1.2.0", ui_asset, fake_hexu_ui());
+    add_asset(
+        &mut files,
+        CLI_REPO,
+        "hexu-v1.0.0",
+        &cli_asset,
+        fake_hexu_cli(&cli_log),
+    );
+    add_asset(
+        &mut files,
+        UI_REPO,
+        "hexu-ui-v1.2.0",
+        ui_asset,
+        fake_hexu_ui(),
+    );
 
     let releases = HashMap::from([
         (
@@ -289,8 +351,20 @@ fn supports_future_hexu_server_standalone_asset_and_cancellation() {
     let server_asset = format!("hexu-server-{}", net::host());
 
     let mut files = HashMap::new();
-    add_asset(&mut files, CLI_REPO, "hexu-v1.0.0", &cli_asset, fake_hexu_cli(&cli_log));
-    add_asset(&mut files, UI_REPO, "hexu-ui-v1.2.0", ui_asset, fake_hexu_ui());
+    add_asset(
+        &mut files,
+        CLI_REPO,
+        "hexu-v1.0.0",
+        &cli_asset,
+        fake_hexu_cli(&cli_log),
+    );
+    add_asset(
+        &mut files,
+        UI_REPO,
+        "hexu-ui-v1.2.0",
+        ui_asset,
+        fake_hexu_ui(),
+    );
     add_asset(
         &mut files,
         SERVER_REPO,
@@ -335,7 +409,11 @@ fn supports_future_hexu_server_standalone_asset_and_cancellation() {
     // Live run via CLI succeeds with hexu-server. An earlier launcher of hexu follows it.
     let prefix = tmp.path().join("prefix");
     fs::create_dir_all(prefix.join("bin")).unwrap();
-    std::os::unix::fs::symlink(prefix.join("opt/hexu/current/hexud"), prefix.join("bin/hexud")).unwrap();
+    std::os::unix::fs::symlink(
+        prefix.join("opt/hexu/current/hexud"),
+        prefix.join("bin/hexud"),
+    )
+    .unwrap();
     let out = installer_cmd(&tmp, &server.base_url(), &["--yes", "--no-launch"])
         .output()
         .unwrap();
@@ -354,7 +432,11 @@ fn supports_future_hexu_server_standalone_asset_and_cancellation() {
     }
     assert!(prefix.join("opt/hexu/current/hexu-server").is_file());
     let _ = PathBuf::from(&prefix);
-    let _ = (Component::ALL, StepStatus::Pending, ProgressEvent::ClearTransfer);
+    let _ = (
+        Component::ALL,
+        StepStatus::Pending,
+        ProgressEvent::ClearTransfer,
+    );
 }
 
 #[test]
@@ -404,8 +486,20 @@ fn progress_marks_ui_done_immediately_after_verification_before_hexu_server_star
     let server_asset = format!("hexu-server-{}", net::host());
 
     let mut files = HashMap::new();
-    add_asset(&mut files, CLI_REPO, "hexu-v1.1.7", &cli_asset, fake_hexu_cli(&cli_log));
-    add_asset(&mut files, UI_REPO, "hexu-ui-v1.2.0", ui_asset, fake_hexu_ui());
+    add_asset(
+        &mut files,
+        CLI_REPO,
+        "hexu-v1.1.7",
+        &cli_asset,
+        fake_hexu_cli(&cli_log),
+    );
+    add_asset(
+        &mut files,
+        UI_REPO,
+        "hexu-ui-v1.2.0",
+        ui_asset,
+        fake_hexu_ui(),
+    );
     add_asset(
         &mut files,
         SERVER_REPO,
@@ -499,8 +593,14 @@ fn progress_marks_ui_done_immediately_after_verification_before_hexu_server_star
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("hexu-server background service"), "stdout:\n{stdout}");
-    assert!(stdout.contains("hexu-server: hexu-server-v0.24.0-1"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("hexu-server background service"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("hexu-server: hexu-server-v0.24.0-1"),
+        "stdout:\n{stdout}"
+    );
     assert!(
         !stdout.to_ascii_lowercase().contains("hexud"),
         "headless output must not contain stale hexud labels:\n{stdout}"

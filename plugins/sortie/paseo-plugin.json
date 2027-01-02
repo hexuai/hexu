@@ -13,10 +13,10 @@
   "managerActions": {
     "sessions.list": { "description": "List Sortie sessions. Job 0 refreshes; while pending, resend the returned job number.", "effect": "read" },
     "sessions.saved-log": { "description": "Read a session's saved run log.", "effect": "read" },
-    "sessions.load": { "description": "Measure CPU, memory and disk of up to 12 sessions. Can wake sleeping machines." },
+    "sessions.load": { "description": "Measure CPU, memory and disk of up to 12 sessions. Can wake sleeping machines.", "effect": "change" },
     "terminals.workspaces": { "description": "Find workspaces that can open a Sortie terminal.", "effect": "read" },
     "terminals.profiles": { "description": "List launch profiles.", "effect": "read" },
-    "terminals.start": { "description": "Open a terminal to attach to, sync, follow, launch, stop, resume or release a session." },
+    "terminals.start": { "description": "Open a terminal to attach to, sync, follow, launch, stop, resume or release a session.", "effect": "change" },
     "manager.open": { "hidden": true }
   },
   "requirements": { "paseo": ">=0.22.4" }
