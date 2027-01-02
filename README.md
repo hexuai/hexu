@@ -5,7 +5,7 @@
 
 <div align="center">
 
-**[Website](https://hexu.ai/)** · **[Plugin Shop](https://hexu.ai/plugins/)** · **[Docs](docs/README.md)** · **[Quickstart](#quickstart)** · **[Architecture](docs/architecture.md)** · **[Development](docs/development.md)**
+**[Website](https://hexu.ai/)** · **[Plugin Shop](https://hexu.ai/plugins/)** · **[Docs](docs/README.md)** · **[Quickstart](#quickstart)** · **[Choosing a host](docs/architecture.md)** · **[Development](docs/development.md)**
 
 [![hexu-ui](https://img.shields.io/github/v/release/hexuai/hexu-ui?label=hexu-ui&filter=hexu-ui-v*&sort=date)](https://github.com/hexuai/hexu-ui/releases) [![hexu CLI](https://img.shields.io/github/v/release/hexuai/hexu-cli?label=hexu%20CLI&filter=hexu-v*&sort=date&color=2b7a78)](https://github.com/hexuai/hexu-cli/releases) [![hexu-server](https://img.shields.io/github/v/release/hexuai/hexu-server?label=hexu-server&filter=hexu-server-v*&sort=date&color=bd5200)](https://github.com/hexuai/hexu-server/releases) [![hexu-ui CI](https://img.shields.io/github/actions/workflow/status/hexuai/hexu-ui/ci.yml?branch=main&label=hexu-ui%20CI)](https://github.com/hexuai/hexu-ui/actions/workflows/ci.yml?query=branch%3Amain)
 
@@ -64,9 +64,9 @@ Keep `hexu-server` running across reboots:
 | **`hexu-core`** | [`hexuai/hexu-core`](https://github.com/hexuai/hexu-core) | Shared Rust crates (protocol, auth, events, domain, plugin/backend/connector/storage/update contracts) across Hexu clients, servers, and workers. |
 | **`hexu-paseo` backend** | [`hexuai/hexu-paseo`](https://github.com/hexuai/hexu-paseo) | First supported backend (`0.23.3-hexu`), bundled and supervised as a sibling process by `hexu-server`. |
 | **Plugin Shop** | [`hexuai/hexu-plugins`](https://github.com/hexuai/hexu-plugins) | Community plugin registry (SHA-pinned, screenshot-verified, security-audited) spanning 5 WASM languages (Rust, Go/TinyGo, Zig, C, AssemblyScript) and TypeScript. Standalone plugins such as `devtools` and `sortie` live here. |
-| **Website** | [`hexuai/hexu.ai`](https://github.com/hexuai/hexu.ai) | Official site, interactive tour, benchmarks, architecture atlas, and `/plugins/` catalog. |
+| **Website** | [`hexuai/hexu.ai`](https://github.com/hexuai/hexu.ai) | Official site, interactive tour, benchmarks, and `/plugins/` catalog. |
 
-See [Architecture](docs/architecture.md) for the process model, backend boundary, and wire transport.
+See [Choosing a host](docs/architecture.md) for local, remote and paired connections.
 
 ## Performance
 
@@ -87,7 +87,7 @@ TP3 binary wire framing reduces full-session payload by 97.9% (377,452 B JSON to
 | [Documentation index](docs/README.md) | Complete guide, architecture, cookbook, and reference map. |
 | [Getting started](docs/user/getting-started.md) | Install (Linux GUI/shell, macOS DMG/shell, Windows installer), setup wizard, connecting hosts, and side-by-side trials. |
 | [Migration guide](docs/migration.md) | Upgrade from Paseo or TurboPaseo to standalone Hexu with zero data loss and rollback safety. |
-| [Architecture](docs/architecture.md) | Gateway and backend process model, warm handover, transports, and repository ownership. |
+| [Where agents run](docs/user/hosting.md) | Choose a local server, remote machine or provider integration. |
 | [Development](docs/development.md) | Building from source with `gust` + `sortie`, test commands, and CI/releases. |
 | [Documentation standard](docs/documentation-standard.md) | Audience-first hierarchy, prose rules, single-owner policy, and automated doc verification. |
 | [Release notes standard](docs/release-notes-standard.md) | Required sections, verified checksums table, and release note template. |

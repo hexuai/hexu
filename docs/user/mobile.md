@@ -17,6 +17,8 @@ build and signing instructions in the corresponding app checkout.
 See [pairing options](../guides/daemon.md#pair-another-device) to select a
 specific daemon home or endpoint from the CLI.
 
+If the local client works but the phone is offline, check relay status with `hexu status` on the host. Verify the saved pairing identifies that host before replacing it.
+
 ## Connect directly
 
 Enter a WebSocket address the device can reach, such as

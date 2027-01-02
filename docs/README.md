@@ -1,6 +1,6 @@
 # hexu documentation
 
-[Website](https://hexu.ai/) · [Plugin Shop](https://hexu.ai/plugins/) · [Architecture atlas](https://hexu.ai/architecture/) · [Host trace](https://hexu.ai/architecture/hosts.html) · [Quickstart](../README.md#quickstart)
+[Website](https://hexu.ai/) · [Plugin Shop](https://hexu.ai/plugins/) · [Where agents run](user/hosting.md) · [Quickstart](../README.md#quickstart)
 
 [User guides](#user-guides) · [Architecture and subsystems](#architecture-and-subsystems) · [Development and cookbooks](#development-and-cookbooks) · [Roadmap and reference](#roadmap-and-reference)
 
@@ -24,7 +24,7 @@ Stable references for `hexu.ai`:
 
 ## Architecture and subsystems
 
-- [Architecture](architecture.md) · 1.0 Tokio gateway, warm handover, boundaries, transports, `hexu-core`, and release ownership
+- [Choosing a host](architecture.md) · Local, remote and paired devices
 - [`hexu-ui` backend contract](reference/backends.md) · Features and adapters
 - [Paseo backend compatibility](reference/paseo-compatibility.md) · v1 JSON, TP3, mobile, capabilities, and shared storage
 - [Plugin interface](reference/plugin-interface.md) · Client adapters, synchronous UI, and Manager safeguards
@@ -82,7 +82,7 @@ Use the [performance log](performance/performance.md) for measurements, rejected
 
 ### Research notes
 
-Historical findings and proposals. For current behavior, see [user guides](#user-guides) and [architecture](architecture.md).
+Historical findings and proposals. For current behavior, see [user guides](#user-guides) and [connection options](architecture.md).
 
 - [Adaptive probabilistic prefetch model](research/adaptive-prefetch-model.md)
 - [Build and release latency](research/99-percent-build-speedup.md) (critical paths and the 99% target)

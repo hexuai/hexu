@@ -1,6 +1,6 @@
 # hexu and the Paseo backend
 
-`hexu-paseo` is the first backend managed by `hexu-server`. It shares the Paseo v1 WebSocket protocol and daemon data layout with upstream Paseo. See [Connect to a daemon](../guides/hexu-ui.md#connect-to-a-daemon) for setup and [the 1.0 pairing boundary](../architecture.md#paseo-protocol-and-pairing-in-10) for the gateway's role.
+`hexu-paseo` is the first backend managed by `hexu-server`. It shares the Paseo v1 WebSocket protocol and daemon data layout with upstream Paseo. See [Connect to a daemon](../guides/hexu-ui.md#connect-to-a-daemon) for setup and [mobile pairing](../user/mobile.md#pair-through-the-relay) for phone access.
 
 ## `hexu-ui` with `hexu-server`
 

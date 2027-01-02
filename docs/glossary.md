@@ -13,7 +13,7 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `hexua
 | `hexud` | Code | Legacy binary and asset name (`hexud-<os>-<arch>`) retained for compatibility with older installs. |
 | `hexu-installer` | Code | Standalone native GUI onboarding installer (`installer/` in `hexuai/hexu`), published in `hexu-packages-v*` as `hexu-installer-windows-x64.exe` (Windows x64) and `hexu-installer-linux-x64` (3.7 MB static musl Linux x64 binary with Wayland/X11 GUI and headless fallback). |
 | `hexu-core` | Code | Shared Rust crates workspace (`hexuai/hexu-core`) owning protocol, auth, events, domain, and plugin/backend/storage/update contracts. |
-| `hexu-cloud` | Code | Planned hosted service for accounts, billing, and provisioning; each hosted machine runs `hexu-server`. |
+| `hexu-cloud` | Code | Planned managed hosting. See [where agents run](user/hosting.md). |
 | hexu.ai | Lowercase, no `www` | Official website (`https://hexu.ai`). |
 
 ## Backends and helpers
@@ -22,7 +22,7 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `hexua
 | --- | --- |
 | `hexu-<backend>` | A first-party backend built for hexu. `hexu-paseo` is the first implementation, based on the `0.23.3-hexu` fork. External daemons retain their own names. |
 | `hexu-<backend>-<job>` | Helper binaries for a first-party backend, such as `hexu-paseo-daemon`, `hexu-paseo-worker`, `hexu-paseo-terminal-worker`, `hexu-paseo-speech-worker`, `hexu-paseo-transcribe`, `hexu-paseo-plugin-compiler`, `libhexu-paseo-pty`, and `libhexu-paseo-sherpa`. Upstream interop flags and marker files (such as `--paseo-terminal-worker` and `paseo-terminal-worker-runtime.json`) remain unchanged. |
-| `Backend` | In `hexu-server`, the trait that abstracts managed process lifecycle and the private endpoint. In `hexu-ui`, the separate trait for client command and event adapters. See [the two boundaries](architecture.md#two-backend-boundaries). |
+| `Backend` | In `hexu-server`, the trait that abstracts managed process lifecycle and the private endpoint. In `hexu-ui`, the separate trait for client command and event adapters. See [the two boundaries](https://github.com/hexuai/hexu-server/blob/main/docs/architecture.md#v10-transparent-forwarding). |
 | `PaseoBackend` | The 1.0 server implementation of `Backend`. It starts and supervises the sibling `hexu-paseo` executable. |
 | `~/.hexu/server/<backend>` | Per-backend data path under `HEXU_HOME` (`~/.hexu`). For `hexu-paseo`, `~/.hexu/server/paseo` and `~/.paseo` are one folder by default, so upstream Paseo sees the same data. |
 | Paseo / Standard Paseo | Separate upstream project (`getpaseo/paseo`). The `hexu-paseo` backend implements its protocol and home layout. |

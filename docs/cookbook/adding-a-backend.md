@@ -1,6 +1,6 @@
 # Recipe: Adding a backend
 
-Integrate an agent server at the boundary you need. The [architecture overview](../architecture.md#two-backend-boundaries) describes how the two Rust `Backend` traits fit together.
+Integrate an agent server at the boundary you need. The [architecture overview](https://github.com/hexuai/hexu-server/blob/main/docs/architecture.md#v10-transparent-forwarding) describes how the two Rust `Backend` traits fit together.
 
 ## 1. Choose the integration route
 

@@ -1,8 +1,6 @@
 # Interchangeable agent daemons
 
-Proposal beyond the [1.0 gateway](../architecture.md) and [planned 1.1+ changes](../roadmap.md#hexu-11-gateway-evolution). One window could connect to Paseo, Ghostex, OpenMausBot and custom servers. Manager, plugins and Parquet could share host operations and events.
-
-[Interactive architecture atlas](https://hexu.ai/architecture/) · [Trace 1.0 connections](https://hexu.ai/architecture/hosts.html)
+Proposal beyond the [1.0 gateway](../architecture.md) and [proposed connection changes](../roadmap.md#gateway-evolution). One window could connect to Paseo, Ghostex, OpenMausBot and custom servers. Manager, plugins and Parquet could share host operations and events.
 
 ## Where to put the boundary
 
@@ -41,7 +39,7 @@ Share `~/.hexu` unless overridden by absolute `HEXU_HOME`. Separate installation
 
 One independently versioned Paseo adapter serves both builds. Start with JSON and enable advertised extensions. Desktop and CLI could load it on demand without a local core. Direct mode uses daemon grants and cannot write core state. Never silently bypass failures or denials, update external daemons or auto-install Manager on them.
 
-Keep `hexu pair` and `relay.paseo.sh` Paseo-only. The stock phone app connects directly or through the existing relay. A second server control connection displaces the first on that route. Preserve `server-id`, `daemon-keypair.json`, routes, device grants and relay settings in the Paseo home. Retain [identity and pairing during gateway migration](../roadmap.md#hexu-11-gateway-evolution).
+Keep `hexu pair` and `relay.paseo.sh` Paseo-only. The stock phone app connects directly or through the existing relay. A second server control connection displaces the first on that route. Preserve `server-id`, `daemon-keypair.json`, routes, device grants and relay settings in the Paseo home. Retain [identity and pairing during gateway migration](../roadmap.md#gateway-evolution).
 
 **A terminating core can read traffic.** Scope backend credentials. Bind revocable grants to device, backend and operation. Check at dispatch and throughout subscriptions. Revoke streams on sign-out. Reject forwarding that grants owner privileges. Direct terminals need separate authorization and reachability. Core-only relay pairing routes terminal streams through the core.
 
