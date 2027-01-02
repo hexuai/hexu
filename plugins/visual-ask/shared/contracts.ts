@@ -11,6 +11,7 @@ export const visualAskKindSchema = z.enum([
   "sketchpad",
   "priority_board",
   "motion_curve",
+  "chart",
 ]);
 export type VisualAskKind = z.infer<typeof visualAskKindSchema>;
 

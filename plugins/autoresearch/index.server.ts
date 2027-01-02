@@ -22,11 +22,27 @@ const entry = z.object({
   iteration: z.number(), commit: z.string(), metric: z.number().nullable(), delta: z.number().nullable(),
   decision: z.enum(["keep", "revert", "error"]), stdout_tail: z.string(), stderr_tail: z.string(),
   duration_ms: z.number(), hypothesis: z.string(),
+  timestamp_ms: z.number().optional(),
+  secondary_metrics: z.record(z.string(), z.number()).optional(),
+  run_id: z.number().optional(),
+});
+const runPoint = z.object({
+  iteration: z.number(), metric: z.number().nullable(), delta: z.number().nullable(),
+  decision: z.enum(["keep", "revert", "error"]), duration_ms: z.number(),
+  timestamp_ms: z.number().optional(), commit: z.string(), hypothesis: z.string(),
+  secondary_metrics: z.record(z.string(), z.number()).optional(),
+});
+const runSummary = z.object({
+  run_id: z.number(), goal: z.string(), direction: z.enum(["minimize", "maximize"]),
+  started_at_ms: z.number().nullable(), baseline_metric: z.number().nullable(),
+  best_metric: z.number().nullable(), iterations: z.number(), points: z.array(runPoint),
 });
 const status = z.object({
   configuration: configuration.nullable(), active: z.boolean(), busy: z.boolean(),
   baseline: entry.nullable(), best: entry.nullable(), iterations: z.number(), total: z.number(),
   entries: z.array(entry),
+  all_points: z.array(runPoint).optional(),
+  runs: z.array(runSummary).optional(),
 });
 const read = defineRpc({ name: "autoresearch.status", permissions: "workspace.read", input: workspace, output: status });
 const ledger = defineRpc({ name: "autoresearch.ledger", permissions: "workspace.read", input: workspace.extend(offset.shape), output: status });
