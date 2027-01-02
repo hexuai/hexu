@@ -289,6 +289,8 @@ fn create_start_menu_shortcut_windows(ui_exe: &Path) -> Result<PathBuf> {
         .join("Start Menu")
         .join("Programs")
         .join("hexu.lnk");
+    let draft = tempfile::tempdir()?;
+    let draft_shortcut = draft.path().join("hexu.lnk");
     let workdir = ui_exe.parent().unwrap_or(Path::new("."));
     let system_root = fs_ops::env_non_empty("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let powershell = Path::new(&system_root)
@@ -300,8 +302,6 @@ fn create_start_menu_shortcut_windows(ui_exe: &Path) -> Result<PathBuf> {
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $ws = New-Object -ComObject WScript.Shell
-$dir = Split-Path -Parent $env:HEXU_SHORTCUT_PATH
-if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 $s = $ws.CreateShortcut($env:HEXU_SHORTCUT_PATH)
 $s.TargetPath = $env:HEXU_SHORTCUT_TARGET
 $s.WorkingDirectory = $env:HEXU_SHORTCUT_WORKDIR
@@ -311,7 +311,7 @@ $s.Save()
 "#;
     let mut cmd = Command::new(powershell);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("HEXU_SHORTCUT_PATH", &shortcut_path)
+        .env("HEXU_SHORTCUT_PATH", &draft_shortcut)
         .env("HEXU_SHORTCUT_TARGET", ui_exe)
         .env("HEXU_SHORTCUT_WORKDIR", workdir);
     let output = fs_ops::run_command(&mut cmd, 30)?;
@@ -324,6 +324,19 @@ $s.Save()
             ),
         ));
     }
+    let contents = std::fs::read(&draft_shortcut).map_err(|err| {
+        InstallerError::new(
+            "io",
+            format!("could not read the new Start Menu shortcut: {err}"),
+        )
+    })?;
+    if contents.is_empty() {
+        return Err(InstallerError::new(
+            "io",
+            "PowerShell created an empty Start Menu shortcut",
+        ));
+    }
+    fs_ops::write_private(&shortcut_path, &contents)?;
     Ok(shortcut_path)
 }
 
