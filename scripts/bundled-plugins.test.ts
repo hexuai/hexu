@@ -92,10 +92,13 @@ describe("bundled plugins standalone build and regressions", () => {
     try {
       const staged = stageBundledPlugins(join(ROOT, "plugins"), dest);
       expect(staged).toEqual([
+        "agent-freeze",
         "alias",
+        "approval-advisor",
         "cleanup",
         "cua-driver",
         "daybreak",
+        "forge",
         "kanban",
         "manager",
         "parquet",
