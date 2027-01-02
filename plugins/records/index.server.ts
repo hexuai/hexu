@@ -18,8 +18,11 @@ const edit = record.extend({ revision: z.string().regex(/^[a-f0-9]{64}$/) });
 const output = z.record(z.string(), z.unknown());
 
 export default function contribute(server: PluginServerContext) {
-  server.handle(workspaces, async (_, ctx) => {
-    const result = await ctx.paseo.workspaces.list({ page: { limit: 100 } });
+  server.handle(workspaces, async ({ query }, ctx) => {
+    const result = await ctx.paseo.workspaces.list({
+      filter: query ? { query } : undefined,
+      page: { limit: 20 },
+    });
     return { workspaces: result.entries.map(({ id, name }) => ({ id, name })) };
   });
   function action<S extends z.ZodRawShape>(
