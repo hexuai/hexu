@@ -51,6 +51,14 @@ describe("bundled plugins standalone build and regressions", () => {
     });
   }
 
+  test("shared plugin code imports nothing from server, not even types", () => {
+    // The daemon's plugin compiler refuses to build such a plugin.
+    const found = [...new Bun.Glob("plugins/*/shared/**/*.{ts,tsx}").scanSync(ROOT)].filter((file) =>
+      /from\s+["'](?:\.\.\/)+server(?:\/|["'])/.test(readFileSync(join(ROOT, file), "utf8")),
+    );
+    expect(found).toEqual([]);
+  });
+
   test("manager plugin directory has zero @getpaseo/client imports", () => {
     const uiDir = process.env.HEXU_UI_DIR ?? join(ROOT, "..", "hexu-ui");
     const listPath = join(uiDir, "manager-files.txt");

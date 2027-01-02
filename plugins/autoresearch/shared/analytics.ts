@@ -1,4 +1,4 @@
-import type { Configuration, Entry, RunPoint, RunSummary } from "../server/experiments";
+import type { Configuration, Entry, RunPoint, RunSummary } from "./types";
 
 export type Direction = "minimize" | "maximize";
 export type XAxisMode = "iteration" | "elapsed";
