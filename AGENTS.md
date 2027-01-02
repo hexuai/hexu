@@ -29,10 +29,11 @@ Every prompt, skill, system instruction, and tool/schema description shipped to 
 
 ## Release notes and changelog standards
 
-- **Curate manually:** write release notes by hand; never publish raw auto-generated commit dumps.
-- **Standard sections:** group user-facing changes under `### New Features`, `### Improvements`, `### Bug Fixes`, and `### Migration & Chores`, followed by verified checksums and a `Full Changelog:` link. For `hexu-ui` releases, include distinct **Windows Vista Aero** and **macOS Liquid Glass** sections.
-- **Concrete bullets:** describe user-observable behavior in plain active sentences and include explicit upgrade or migration steps wherever behavior changes.
-- **Clean release hygiene:** ship zero `paseo` or `turbopaseo` release asset filenames, zero em dashes, and zero AI attribution; verify SHA-256 digests against every uploaded release asset.
+- **Curate manually:** write release notes by hand; never publish raw `--generate-notes` commit dumps.
+- **Standard sections:** group tight, user-visible bullets strictly under `### New Features`, `### Improvements`, `### Bug Fixes`, `### Breaking Changes` / `### Upgrade Guide` (only when applicable), and `### Chores` (brief). Omit decorative boilerplate sections such as theme callouts unless that release changed or fixed the theme.
+- **Direct prose:** write one plain sentence per bullet naming what changed for users or operators with PR links (`#123`), without bolded mini-headline prefixes on every bullet or internal CI summaries at the top.
+- **Technical footer:** end with concise install or upgrade commands when relevant, a verified `Asset | Size (bytes) | SHA-256` `### Checksums` table, and a `Full Changelog:` link.
+- **Clean release hygiene:** ship zero `paseo` or `turbopaseo` release asset filenames, zero em or en dashes, zero personal home paths, zero third-party harness names, and zero AI attribution; verify SHA-256 digests against every uploaded release asset.
 
 # Tooling
 
