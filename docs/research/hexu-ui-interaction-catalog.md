@@ -130,7 +130,7 @@ Manager opens chat or rename dialog.
 
 Rebuild `sidebar_tree` and update `config`.
 
-- **Filter workspaces** (`Text`, `Esc`), **Matching tabs only** checkbox, **Focus sets** menu (All / saved sets / New set / Rename / Delete), **Add project (`+`)**, **Group and sort** menu (Group by, Sort by, Nest projects, Bundle related, Show agents, Show subagents, Show Tasks card, Pin Manager)
+- **Filter workspaces** (`Text`, `Esc`), **Matching tabs only** checkbox, **Focus sets** menu (All / saved sets / New set / Rename / Delete), **Add project (`+`)**, **Group and sort** menu (Group by, Sort by, Nest projects, Group similar names, Show agents, Show subagents, Show Tasks card, Pin Manager)
 - Empty-state buttons
 
 **Sidebar Rows (Groups, Bundles, Workspaces, Agents, Provider Subagents)** · `ui/sidebar.rs`
