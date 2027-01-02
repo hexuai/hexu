@@ -90,7 +90,7 @@ jobs:
           if [[ "$FORMAT" == dmg ]]; then
             if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
               # The UI release publishes Linux and Windows before both slices arrive.
-              for attempt in {1..40}; do
+              for _ in {1..40}; do
                 count=$(gh release view "$UI_TAG" -R hexuai/hexu-ui --json assets \
                   --jq '[.assets[].name | select(test("^hexu-ui-macos-(aarch64|x86_64)([.]sha256)?$"))] | length')
                 if [[ "$count" == 4 ]]; then break; fi
