@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { stageBundledPlugins } from "./plugin-staging";
 
 const ROOT = resolve(import.meta.dir, "..");
-const BUNDLED_SERVER_PLUGINS = ["autoresearch", "cua-driver", "kanban", "manager", "parquet", "records", "shared-board", "sortie", "visual-ask"];
+const BUNDLED_SERVER_PLUGINS = ["autoresearch", "cua-driver", "kanban", "manager", "parquet", "records", "shared-board", "visual-ask"];
 
 describe("bundled plugins standalone build and regressions", () => {
   for (const name of BUNDLED_SERVER_PLUGINS) {
