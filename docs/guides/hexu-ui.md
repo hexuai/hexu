@@ -266,6 +266,8 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 - Drag a pinned workspace to reorder it, or focus the row and press `Alt+Up` or `Alt+Down`.
 - 1-workspace projects use 1 row; similar names ("Films: Shore", "Films: Flora") share a row with dots, bundling at >=3 (**Bundle related**).
+- The main workspace (named main or master, else the oldest in the project folder) stays visible in a folded project and outside its bundles.
+- Right-click a project header to rename it or copy its ID, and a workspace row for agent, pin and archive actions.
 - Blue dashed ring counts awaited background tasks/agents.
 - Multi-word filter matches name, project, branch, agent (`holiday films`).
 - **Group by → Activity** sorts by visit/message, folding >=1-week quiet.
