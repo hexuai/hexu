@@ -41,7 +41,7 @@ hexu start
 
 ## Pre-flight check
 
-1. Confirm all standalone Hexu release tracks are available on [hexu.ai](https://hexu.ai) or GitHub Releases (`hexuai/hexu-cli`, `hexuai/hexu-ui`, `hexuai/hexu-server`, and `hexuai/hexu` for the Windows installer).
+1. Confirm all standalone Hexu release tracks are available on [hexu.ai](https://hexu.ai) or GitHub Releases (`hexuai/hexu-cli`, `hexuai/hexu-ui`, `hexuai/hexu-server`, and `hexuai/hexu` `hexu-packages-v*` for the Linux static musl and Windows GUI installers and desktop packages).
 2. Wait until no long-running agents are mid-turn, because switching the daemon service restarts port `6767` once (typically under 5 seconds):
    ```sh
    paseo agent list --status running
@@ -112,6 +112,8 @@ Write-Host "Backup stored at: $backup"
 ```sh
 curl -fsSL https://hexu.ai/install.sh | sh
 ```
+
+On Linux x64, you can alternatively download and run the 3.7 MB static musl GUI installer (`hexu-installer-linux-x64`) from [`hexu-packages-v*` Releases](https://github.com/hexuai/hexu/releases).
 
 Verify the installed binaries:
 

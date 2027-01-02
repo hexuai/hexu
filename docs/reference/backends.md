@@ -81,6 +81,6 @@ Ungated features (files, diffs, terminals, schedules, plugins, model lists, daem
 - **Plugins:** Manager, subscriptions, aliases, Computer Use, and Board run as daemon plugins/features (otherwise empty/off).
 - **Parquet recorder:** runs on the `hexu-paseo` / Paseo backend daemon; other backends can [forward events to its writer](../../plugins/parquet/README.md#record-another-backend).
 - **Port forwarding:** [port_forward.rs](https://github.com/hexuai/hexu-ui/blob/main/src/port_forward.rs) uses the Paseo tunnel protocol; keep `network_tunnel` and `reverse_network_tunnel` off for other backends.
-- **Local files:** transcript cache, storage, session import, and process pages read local `PASEO_HOME` (`~/.hexu/paseo`); unknown schemes count as remote.
+- **Local files:** transcript cache, storage, session import, and process pages read local `PASEO_HOME` (`~/.hexu/server/paseo`); unknown schemes count as remote.
 - **Setup, updates, daemon control:** manage the local `hexu-server` installation regardless of shown host.
 - **Mobile apps:** The [Android and iOS apps](../user/mobile.md) use client connections to the daemon. The server’s `Backend` trait runs on the host.

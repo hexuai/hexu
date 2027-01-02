@@ -28,7 +28,7 @@ Browser suite (8 shards, 0 crashes): 70/~1,480 failed initially; rerun w/ OpenCo
 
 2026-12-28. [Plugin runtime](../guides/porffor-port.md#external-plugins-without-nodejs): 73 MB. Startup waits 15 s for optional plugins pre-client (`plugin ls` shows "Plugin is still starting"; required plugins/schedules/resumed agents still wait; 7 uncached plugins: 1st client @ 15.9 s). 7 real plugins (`node`/`npm`/`bun`/`deno` blocked): 7/7 loaded (4 queried valid), cold compile 55-63 s @ 16 jobs, cached restart 1-3 s, 22-58 MB/plugin (~115 MB Node), 1.35 GB peak compiler RAM. No `new Worker(code, { eval: true })` or runtime dynamic imports (`better-paseo` lacks highlighting & mark-read). Local-folder install client timeout 5 min (was 60 s; daemon finishes anyway); `plugin enable` keeps 60 s (recompiles only on Paseo/plugin changes).
 
-## v0.22.4-5–v0.22.4-8 performance updates
+## v0.22.4-5-v0.22.4-8 performance updates
 
 2026-12-25. Alternating vs `v0.22.4-3` & Node `v24.22.3` (p50 unless noted). Full `-8`: [performance.md](../performance/performance.md#paseo-v0224-8); patches: [porffor-upstream.md](porffor-upstream.md).
 

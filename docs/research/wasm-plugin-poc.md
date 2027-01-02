@@ -26,7 +26,7 @@ done
 
 ## ABI v1
 
-Preview leaves [native discovery and loading](../reference/plugin-interface.md) unchanged. Platform dynamic linking resolves `paseo_plugin_eval` and `paseo_plugin_free`. Libraries exchange JSON with UI-process privileges. Background worker cooldown scales with cost (250 ms–60 s).
+Preview leaves [native discovery and loading](../reference/plugin-interface.md) unchanged. Platform dynamic linking resolves `paseo_plugin_eval` and `paseo_plugin_free`. Libraries exchange JSON with UI-process privileges. Background worker cooldown scales with cost (250 ms-60 s).
 
 Extend `paseo-plugin.json` alongside `id`, `name`, `requirements` and any `managerActions`.
 

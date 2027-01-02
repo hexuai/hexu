@@ -8,10 +8,11 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `hexua
 | --- | --- | --- |
 | hexu | Lowercase plain text everywhere (including sentence start; rephrase if awkward) | The product as a whole and the user-facing app. Never write Hexu, HEXU, HexU, Hexu AI, or hexu.ai for the product. |
 | `hexu` | Code | Standalone Rust CLI (`hexuai/hexu-cli`) used across all backends for installs, daemon lifecycle, SSH, terminals, skills, plugins, and diagnostics. Never introduce `hexuctl` or per-backend CLI names. |
-| `hexu-ui` | Code | Native Rust app in `hexuai/hexu-ui` with desktop, mobile (`mobile/`), and experimental web (`web/`) targets. |
-| `hexu-server` | Code | Standalone Tokio gateway and backend supervisor. The self-extracting asset is `hexu-server-<os>-<arch>` (with `.exe` on Windows). `hexu-server-v1.0.0` versions the gateway bundle independently of its backend. |
+| `hexu-ui` | Code | Native Rust app in `hexuai/hexu-ui` with desktop, experimental web (`web/`), and shared code linked by the separate Android and iOS repositories. |
+| `hexu-server` | Code | Standalone Tokio gateway, warm-handover controller, native WASM plugin host, and backend supervisor. The self-extracting asset is `hexu-server-<os>-<arch>` (with `.exe` on Windows). `hexu-server-v*` versions the gateway bundle independently of its backend. |
 | `hexud` | Code | Legacy binary and asset name (`hexud-<os>-<arch>`) retained for compatibility with older installs. |
-| `hexu-installer` | Code | Standalone native Windows GUI onboarding installer (`hexu-installer.exe`, `installer/` in `hexuai/hexu-cli`). |
+| `hexu-installer` | Code | Standalone native GUI onboarding installer (`installer/` in `hexuai/hexu`), published in `hexu-packages-v*` as `hexu-installer-windows-x64.exe` (Windows x64) and `hexu-installer-linux-x64` (3.7 MB static musl Linux x64 binary with Wayland/X11 GUI and headless fallback). |
+| `hexu-core` | Code | Shared Rust crates workspace (`hexuai/hexu-core`) owning protocol, auth, events, domain, and plugin/backend/storage/update contracts. |
 | `hexu-cloud` | Code | Planned hosted service for accounts, billing, and provisioning; each hosted machine runs `hexu-server`. |
 | hexu.ai | Lowercase, no `www` | Official website (`https://hexu.ai`). |
 
@@ -32,14 +33,21 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `hexua
 | Term | Meaning |
 | --- | --- |
 | TP1 / TP3 | hexu binary wire protocol revisions negotiated over the v1 JSON handshake, adding Zstd/LZ4 compression, delta replay, and local Unix socket + SHM transport (`tp3.sock`). |
+| Warm handover | Two-phase server upgrade/restart (`hexu-server daemon handover`) that warms a standby gateway in the background, verifies readiness, transfers the listening socket on Unix via `SCM_RIGHTS` (or rebinds on Windows), and signals established WebSocket clients to reconnect cleanly. |
+| Plugin Shop | Community plugin registry ([`hexuai/hexu-plugins`](https://github.com/hexuai/hexu-plugins), browseable at [hexu.ai/plugins](https://hexu.ai/plugins/)) distributing SHA-pinned, screenshot-verified, security-audited plugins across 5 WASM languages (Rust, Go/TinyGo, Zig, C, AssemblyScript) and TypeScript. |
+| Connectors | First-class MCP integrations in `hexu-ui` (**Settings > Connectors** and Onboarding Wizard) with 15 curated presets plus custom remote/stdio servers, lazy-on-demand startup, read-only defaults, and zero-plaintext `SecretRef` storage. |
+| Agent Profiler | Zero-cost lazy timing profiler and interactive GPU Flamegraph/Waterfall in the Activity Inspector **Profile** tab (`hexu-ui`), computing spans purely on demand from in-memory timeline rows. |
+| `hexu.ui.elements@1` | Reusable UI element and scientific visualization library (`LinePlot`, `ScatterPlot`, `BarChart`, `Histogram`, `Heatmap`, `MetricCard`, `DataTable`, and structural widgets) shared across Plugin AOT, Visual Ask, and native views. |
+| Autoresearch | Bundled scientific experiment dashboard plugin (`plugins/autoresearch/`) tracking benchmark baselines, hypotheses, Pareto tradeoffs, and experiment ledgers using `hexu.ui.elements@1`. |
 | Manager | Pinned workspace assistant (`plugins/manager/`) with voice commands, Inbox triage, layout control, schedules, MicroVMs, and Memory. |
 | Desktop tab / Computer Use (CUA) | First-class workspace tab (`ActiveView::Cua`) backed by `plugins/cua-driver/`, streaming host or container desktops via local DMA-BUF/SHM, optional external TailRemote WebRTC, or daemon binary VNC. |
 | TailRemote | Optional externally installed AGPL-3.0 remote desktop host detected by `cua-driver` via CLI shell-out (zero vendored AGPL code). |
-| Hive | Multi-agent task decomposition workflow in `hexu-ui` with nested tasks, reviews, and workload estimates. |
-| Agent Arena | Side-by-side prompt comparison with two contestant agents and a judge. |
-| Visual Ask | Interactive native UI widget plugin (`plugins/visual-ask/`) for structured agent prompts. |
+| Hive | Multi-agent task decomposition workflow in `hexu-ui` with per-workspace concurrent instances (plus Host Hive for legacy runs), nested tasks, reviews, and workload estimates. |
+| Agent Arena | Per-workspace side-by-side prompt comparison with two contestant agents, a judge, and shared Blind Compare ratings. |
+| Tasks Kanban | Unified native Kanban board in `hexu-ui` switching between Agents and workspace Work cards (`plugins/kanban/`). |
+| Visual Ask | Interactive native UI widget plugin (`plugins/visual-ask/`) for structured agent prompts, including `chart` scientific visualizations. |
 | Vibe Mode | Ambient musical view mapping agent activity to procedural grooves and a minimizable dock orb. |
 | Zen Mode | Distraction-free E-ink grayscale workspace mode hiding chrome and decorative motion. |
-| Stroll | Promenade ambient view showing agent status along a seafront scene. |
+| Agent Office | Live ambient workspace view showing running, waiting, finished, and idle agents with direct jump-to-chat navigation. |
 | Sweep | Keyboard-driven triage view for keeping, snoozing, or archiving idle workspaces. |
 | `gust` / `sortie` | Distributed Rust/Zig build wrapper (`gust`) and ephemeral VM runner (`sortie`) used for development and CI. |

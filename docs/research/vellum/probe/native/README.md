@@ -16,7 +16,7 @@
 
 ### Capacity boundary
 
-4-vCPU Linux VM: 15.6 GiB RAM (~4.9 GiB initial avail), no swap, 246 GiB free disk. Pass 1 stopped pre-1M at 4,218,316 KiB avail (<experiment precaution guard `4 KiB/row+300,000 KiB`). Pass 2 added 500k rows in 74.55 s (DB snapshot mid-fill). At 1M (warm page 0 in table): ten 100k PK ranges verified all 1M bodies (connect→apply summed to 25.02 s, peak RAM through apply <432 MiB/process, excl. verify/startup). Post-restart first conn: 17.21 s for 100 rows (incl. pending init – separate from warm); avail RAM rose to 11,686,524 KiB; full 1M verified; server peak RSS=3,740,096 KiB. 1B bodies=1,024,000,000,000 B (~954 GiB uncompressed)>VM (proves neither 1B load time nor max capacity). Earlier Bun client failed at 150,000 rows (WS message-length error); Rust finished 1M.
+4-vCPU Linux VM: 15.6 GiB RAM (~4.9 GiB initial avail), no swap, 246 GiB free disk. Pass 1 stopped pre-1M at 4,218,316 KiB avail (<experiment precaution guard `4 KiB/row+300,000 KiB`). Pass 2 added 500k rows in 74.55 s (DB snapshot mid-fill). At 1M (warm page 0 in table): ten 100k PK ranges verified all 1M bodies (connect→apply summed to 25.02 s, peak RAM through apply <432 MiB/process, excl. verify/startup). Post-restart first conn: 17.21 s for 100 rows (incl. pending init - separate from warm); avail RAM rose to 11,686,524 KiB; full 1M verified; server peak RSS=3,740,096 KiB. 1B bodies=1,024,000,000,000 B (~954 GiB uncompressed)>VM (proves neither 1B load time nor max capacity). Earlier Bun client failed at 150,000 rows (WS message-length error); Rust finished 1M.
 
 ### Implications for hexu-ui
 

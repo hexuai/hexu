@@ -67,9 +67,9 @@ Persistent machine + **Allow** net:
 
 |Setting|Default|hexu-ui range|Flag|
 |---|---|---|---|
-|CPUs|2|1–16 vCPUs|`--cpus`|
-|Memory|2 GB|0.5–32 GB|`--mem`|
-|Disk|10 GB|1–128 GB|`--storage`|
+|CPUs|2|1-16 vCPUs|`--cpus`|
+|Memory|2 GB|0.5-32 GB|`--mem`|
+|Disk|10 GB|1-128 GB|`--storage`|
 
 Passed to `machine run`/`machine create`. **Disk**=image layers+guest data (excl. shared host writes/RAM snapshots). Persistent status shows limits; default edits leave existing machines unchanged.
 
@@ -110,7 +110,7 @@ Probes [RAM pause/resume](https://github.com/smol-machines/smolvm/blob/main/docs
 |[WSL2](https://learn.microsoft.com/en-us/windows/wsl/wsl2-faq)|Shared utility VM; add nested Firecracker.|Export/import: files; nested VMM: RAM.|WSL cold start + inner VM.|
 |[Windows Sandbox](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/)|Disposable Win guest; no Linux parity.|Close discards; restart ≠ RAM.|Measure launch+bootstrap.|
 |[QEMU](https://www.qemu.org/docs/master/system/images.html)|KVM/HVF/[WHPX](https://www.qemu.org/docs/master/system/whpx.html); devices/accel vary.|`savevm`/`loadvm` if matching; verify WHPX.|Measure firmware, boot, service.|
-|[Sortie](../../plugins/sortie/README.md)|Remote controls; VM/container/SSH per provider.|`pause`/`resume` may target turn/pod.|Measure queue, provision, SSH, transfer.|
+|[Sortie](https://github.com/maci0/hexu-plugin-sortie)|Remote controls; VM/container/SSH per provider.|`pause`/`resume` may target turn/pod.|Measure queue, provision, SSH, transfer.|
 
 ## Operational tradeoffs
 
@@ -155,7 +155,7 @@ Prefer Windows-native WHP (API); full Hyper-V VMs and WSL2 Linux have separate p
 |QEMU + WHPX|qcow2 overlay, SSH, restricted user net/no NIC, guest keys.|QEMU+WHP. Broad compat, heavier emulation, per-host testing. [GPL components](https://www.qemu.org/docs/master/about/license.html).|
 |Remote VMs|Clone rev, stage diffs, return patch/artifacts. Restrict egress, selected ports, expiring repo creds (no agent sockets).|Uniform client; budget transfer, residency, billing, teardown, terms. [Cloud Sandboxes](https://docs.docker.com/sandboxes-cli/cloud/) lack local mounts.|
 
-Reuse [Sortie](../../plugins/sortie/README.md) (checkouts, launch, logs, terminals, release) for remote compute. Distinguish attach, restart, wake, RAM restore; show boundary/cost upfront; never silently redirect local jobs to remote.
+Reuse [Sortie](https://github.com/maci0/hexu-plugin-sortie) (checkouts, launch, logs, terminals, release) for remote compute. Distinguish attach, restart, wake, RAM restore; show boundary/cost upfront; never silently redirect local jobs to remote.
 
 ## Proposed lifecycle
 

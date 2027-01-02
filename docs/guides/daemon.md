@@ -7,7 +7,7 @@ On Linux x64, macOS and Windows x64, `hexu` manages `hexu-server`. Its [1.0 gate
 ## Installation
 
 Existing upstream Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes:
-- **Linux x64 / macOS:** run the [quickstart installer](../../README.md#linux-and-macos); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
+- **Linux x64 / macOS:** run the [quickstart installer](../../README.md#linux-x64) (or download the 3.7 MB static musl Linux GUI installer `hexu-installer-linux-x64` from [`hexu-packages-v*` Releases](https://github.com/hexuai/hexu/releases)); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
 - **Windows x64:** use the [guided installer](../user/getting-started.md#windows-x64). To install from the command line, fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/hexuai/hexu-cli/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
 
 Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-ui.md#connect-to-a-daemon).
@@ -44,8 +44,8 @@ Verify that `hexu status` reports port 6770. Open your existing desktop app and 
 
 ## Bundled plugins
 
-[Plugins](../../plugins/): Computer Use, aliases, cleanup, Daybreak, [Manager](hexu-ui.md#manager), [Parquet recorder](../../plugins/parquet/README.md), [Subscriptions](hexu-ui.md#subscriptions), [Visual Ask](../../plugins/visual-ask/README.md), YOLO.
-- **Fresh home:** `hexu install` copies to `<PASEO_HOME>/plugins/<id>/`, registers in `config.json`, sets `pluginsEnabled` if unset; enables Daybreak if eligible hardware-key session exists, and seeds `parquet` disabled by default.
+[Bundled plugins](../../plugins/): [Autoresearch](../../plugins/autoresearch/README.md), Computer Use (`cua-driver`), aliases, cleanup, Daybreak, [Forge](../../plugins/forge/README.md), [Approval Advisor](../../plugins/approval-advisor/README.md), [Kanban](../../plugins/kanban/README.md), [Engineering Records](../../plugins/records/README.md), [Manager](hexu-ui.md#manager), [Agent Freeze](../../plugins/agent-freeze/README.md), [Parquet recorder](../../plugins/parquet/README.md), [Shared Board](../../plugins/shared-board/README.md), [Subscriptions](hexu-ui.md#subscriptions), [Visual Ask](../../plugins/visual-ask/README.md), and YOLO. Standalone plugins such as `devtools` (`maci0/hexu-plugin-devtools`) and `sortie` (`maci0/hexu-plugin-sortie`) are distributed through the [Plugin Shop](https://github.com/hexuai/hexu-plugins) rather than bundled.
+- **Fresh home:** `hexu install` copies to `<PASEO_HOME>/plugins/<id>/`, registers in `config.json`, sets `pluginsEnabled` if unset; enables Daybreak if an eligible hardware-key session exists, and seeds `parquet`, `agent-freeze`, and `shared-board` disabled by default.
 - **Existing Paseo home:** pre-migration, current launchers skip plugin/config edits on install/update/rollback; opt in via [`hexu migrate`](#migrate-from-paseo-or-paseo-bun) or `hexu plugins sync [--home <path>]`.
 - **Updates:** refreshes `.hexu-bundled` dirs, preserves enablement, tracks IDs in `<PASEO_HOME>/plugins/.hexu-seeded.json` (`0600`), skips user-installed/removed seeded plugins.
 
@@ -150,7 +150,7 @@ Agents, sessions and workspaces remain in `~/.paseo`, which hexu names `~/.hexu/
 
 - `hexu start`: start with saved [limits](#memory-and-cpu-limits).
 - `hexu reload`: replace worker on active release; keep supervisor, limits, active turns, terminals.
-- `hexu restart`: replace supervisor+worker with saved [limits](#memory-and-cpu-limits).
+- `hexu restart`: replace supervisor+worker with saved [limits](#memory-and-cpu-limits). When the running `hexu-server` advertises a warm-handover endpoint (`handover.json`), `hexu restart` and `hexu update --apply` warm the replacement gateway in the background, transfer the listening socket on Unix via `SCM_RIGHTS` (or rebind on Windows), and roll back automatically without dropping live traffic if warm-up fails. On cutover, established WebSocket clients receive `daemon_handover` and reconnect cleanly.
 - `hexu stop`: stop daemon, agents, terminals.
 - `hexu config [list|get|set|unset]`: list/edit `<name> [<value>]`. `hexu config list --json` returns `items` + shared launcher `path` ([limits](#memory-and-cpu-limits), [mounts](#temporary-filesystem)). Home `config.json` stores [workspace containment](#per-workspace-containment), [ugit](#git-executable), [worktree dir](#workspace-folders).
 - [`hexu migrate`](#migrate-from-paseo-or-paseo-bun), [`hexu plugins sync`](#bundled-plugins), [`hexu skills`](#manage-local-skills), [`hexu pair`](#pair-another-device), [`hexu ssh <host>`](#connect-over-ssh-hexu-ssh) (`--list`), [`hexu term`](#scriptable-terminals-and-events), [`hexu events`](#scriptable-terminals-and-events) (text/NDJSON).
@@ -235,7 +235,7 @@ Stable local port `16767..17766` (override `--port <port>`; destination `--remot
 
 ## Memory and CPU limits
 
-Linux `hexu start` applies `~/.hexu/config.json` to daemon+descendants. Edit `hexu config set/unset`, apply `hexu restart`, verify `hexu status`. Formats (shared with [workspace limits](#per-workspace-containment)): binary `K`/`M`/`G`/`T` (decimals OK) or whole `1%`–`100%` (RAM for memory/swap).
+Linux `hexu start` applies `~/.hexu/config.json` to daemon+descendants. Edit `hexu config set/unset`, apply `hexu restart`, verify `hexu status`. Formats (shared with [workspace limits](#per-workspace-containment)): binary `K`/`M`/`G`/`T` (decimals OK) or whole `1%` to `100%` (RAM for memory/swap).
 
 - `memory` (default `80%` RAM): size (`16G`), %, min `256M`, `none`
 - `cpu` (default `95%` cores): %, cores (`2.5`, min `0.1`), `none`
@@ -249,7 +249,7 @@ Use `hexu start` for CLI limits. `hexu-server daemon start` bypasses them. Witho
 
 ## Per-workspace containment
 
-Covers agents, MCP stdio, terminals, scripts (default off). Enable: `hexu config set workspace-sandbox auto` (reloads `daemon.workspaceSandbox` from `<PASEO_HOME>/config.json`); disable: `hexu config unset workspace-sandbox`. Caps (default `none`): `workspace-memory` (size/% RAM, min `16M`), `workspace-swap` (size/% RAM/`0`), `workspace-cpu` (>=`0.1` cores or % cores), `workspace-tasks` (`16`–`4,294,967,295`).
+Covers agents, MCP stdio, terminals, scripts (default off). Enable: `hexu config set workspace-sandbox auto` (reloads `daemon.workspaceSandbox` from `<PASEO_HOME>/config.json`); disable: `hexu config unset workspace-sandbox`. Caps (default `none`): `workspace-memory` (size/% RAM, min `16M`), `workspace-swap` (size/% RAM/`0`), `workspace-cpu` (>=`0.1` cores or % cores), `workspace-tasks` (`16` to `4,294,967,295`).
 
 Backends (`hexu config set workspace-sandbox <mode>`):
 - `cgroup` (Linux cgroup v2): `workspaces/ws_*` under `hexu` delegated parent (`daemon/`+`workspaces/`); global+workspace caps, `cpu.weight`, scoped OOM, atomic `cgroup.kill` on archive.

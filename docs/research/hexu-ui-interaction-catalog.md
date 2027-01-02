@@ -15,10 +15,10 @@ Research snapshot of 24 `ActiveView` screens, 10 `ExplorerTab` panels, 23 `Setti
 9. [Conversation](#9-conversation-timeline-questions-waterfall-turn-rail-find--overview) · `Conversation`, `Overlay` · `ui/timeline/*`
 10. [Explorer](#10-right-explorer-10-tabs--diff-popup) · `Explorer`, `Overlay` · `ui/explorer/*`
 11. [Terminal and browser](#11-terminals--embedded-browser) · `Page` / Split Pane
-12. [Monitoring and cleanup](#12-monitoring--resources-filesystem-storage-suggestions-scratch-stale--agent-data) · `Page`
+12. [Monitoring and cleanup](#12-monitoring-resources-filesystem-storage-suggestions-scratch-stale-and-agent-data) · `Page`
 13. [Schedules, tasks and agents](#13-schedules-better-paseo-spydrhive-arena--agent-graph) · `Page`, `Sidebar`, `Conversation` · `ui/hive/*`, `ui/arena/*`, `ui/agent_graph/*`
 14. [Statistics, maps and tools](#14-statistics-workspace-map-sweep-session-import-bug-reports-visual-ask--microvm) · `Page`, `Overlay`
-15. [Ambient modes](#15-ambient-modes--vibe-mode--stroll) · Fullscreen / `Overlay` · `ui/vibe/*`
+15. [Ambient modes](#15-ambient-modes-vibe-mode-and-stroll) · Fullscreen / `Overlay` · `ui/vibe/*`
 16. [Settings and shared widgets](#16-settings-23-sections-setup-wizard-accounts-plugins-skills-yolo--shared-widgets) · `Page`, `Overlay` · `ui/accounts/*`, `ui/plugins/*`, `ui/skills/*`
 
 ## 1. Global Shortcuts, Chords, Input, Clipboard, Space-Hold & OS DnD
@@ -27,7 +27,7 @@ Research snapshot of 24 `ActiveView` screens, 10 `ExplorerTab` panels, 23 `Setti
 
 Defaults or overrides. Prefix arms `state.chord_state.pending`. Complete or cancel (`Escape`). Drop paired `Event::Text`.
 
-1-stroke & 2-stroke chords (`Cmd/Ctrl`, `Alt`, `F1–F20`, 1.2s timeout)
+1-stroke & 2-stroke chords (`Cmd/Ctrl`, `Alt`, `F1-F20`, 1.2s timeout)
 
 **Remappable Shortcuts (28)** · `keybindings.rs`, `ui/shortcuts.rs`
 
@@ -45,7 +45,7 @@ Terminals claim split/zoom/close/unsplit/QuickTerminal by default.
 - `/` (Palette All when unfocused & not on Kanban)
 - `Alt+Q` / `Alt+Shift+Q` (Workspace Switcher + `Alt+Arrows`/`Alt+Esc`/release `Alt`)
 - Mouse `Extra1`/`Extra2` or `Alt+Left/Right` (workspace history)
-- Hold `Cmd/Ctrl` (`jump_hints` 1–9 badges)
+- Hold `Cmd/Ctrl` (`jump_hints` 1-9 badges)
 - `Cmd/Ctrl+1..9` (jump sidebar target)
 - `Alt+1..9` (jump tab)
 - `Ctrl+Tab`/`Ctrl+PageDown` & `Ctrl+Shift+Tab`/`Ctrl+PageUp` (step tabs)
@@ -101,7 +101,7 @@ Includes host switching.
 
 Invalidate adjacent panels.
 
-- Drag edge (resize sidebar 220–600, left tabs 160–440, explorer 310–1200, details 320–55%)
+- Drag edge (resize sidebar 220-600, left tabs 160-440, explorer 310-1200, details 320-55%)
 - Double-click edge (3-frame auto-fit)
 
 **Glass Lighting & Theme Curtain** · `ui/glass.rs`, `ui/curtain.rs`
@@ -250,7 +250,7 @@ Undo archive and display chord indicators.
 
 Fullscreen gallery.
 
-- Wheel/pinch zoom (`0.25x–16x`), Drag pan, Double-click Fit/1:1, Click outside close, Right-click Copy, Minimap click/drag
+- Wheel/pinch zoom (`0.25x-16x`), Drag pan, Double-click Fit/1:1, Click outside close, Right-click Copy, Minimap click/drag
 - Top bar & keys: `Esc` Close, `C`/`Cmd+C` Copy, `O` Open externally, `←`/`→` Gallery or Pan (`Shift+Arrows`), `B` Backdrop, `1` 1:1/Fit, `+`/`=`/`0`/`-` Zoom
 
 **Inline & Fullscreen Mermaid** · `mermaid.rs`
@@ -317,7 +317,7 @@ User: Markdown links/images, attached file chips, `<hexu-ui-context>` fold + Cop
 **Permissions & Interactive Questions** · `ui/timeline/permissions.rs`, `ui/question.rs`
 
 - Permission card Allow / Secondary / Deny buttons + `Alt+Enter` / `Alt+Shift+Backspace` (scrolls into view first if off-screen)
-- Question form: tabs (`Alt+Left/Right`), option rows (`1–9`), `Other` input (`Enter`), Next / Submit (`Cmd/Ctrl+Enter`) / Dismiss
+- Question form: tabs (`Alt+Left/Right`), option rows (`1-9`), `Other` input (`Enter`), Next / Submit (`Cmd/Ctrl+Enter`) / Dismiss
 
 **Execution Waterfall, Turn Rail, Find & Overview** · `ui/execution_timeline.rs`, `ui/turn_rail.rs`, `ui/find.rs`, `ui/overview.rs`
 
@@ -332,7 +332,7 @@ User: Markdown links/images, attached file chips, `<hexu-ui-context>` fold + Cop
 
 `Pane::Explorer`.
 
-Resize drag (`310–1200px`), keyboard scroll forwarding, 10 tab switches (Memory, Files, Changes, Tasks, Disk, Processes, Agents, Board, Sortie, CUA), **Refresh**, CUA tab drag/right-click/split-open & split placeholder buttons
+Resize drag (`310-1200px`), keyboard scroll forwarding, 10 tab switches (Memory, Files, Changes, Tasks, Disk, Processes, Agents, Board, Sortie, CUA), **Refresh**, CUA tab drag/right-click/split-open & split placeholder buttons
 
 **Files & File Preview** · `ui/explorer/files.rs`, `ui/explorer.rs`
 
@@ -390,7 +390,7 @@ Embedded Chromium/CDP.
 - JS alert/confirm/prompt/beforeunload dialogs
 - Isolated Profile bar (Default profile, Paste sign-in code, multi-tab select/close)
 
-## 12. Monitoring – Resources, Filesystem, Storage, Suggestions, Scratch, Stale & Agent Data
+## 12. Monitoring: Resources, Filesystem, Storage, Suggestions, Scratch, Stale, and Agent Data
 
 **Resources** · `ui/processes.rs`, `ui/processes/details.rs`
 
@@ -485,7 +485,7 @@ Sandboxed smolvm jobs.
 
 Entrance button, Panel (Back, One-shot/Persistent, Check/Create/Suspend/Resume/Start/Destroy confirm, Task prompt + Run, Copy output, Size sliders), Settings (Recheck, Install confirm, Session/Workspace/Network controls, Sliders, Command/Image, Run test, Check updates, Guide links)
 
-## 15. Ambient Modes – Vibe Mode & Stroll
+## 15. Ambient Modes: Vibe Mode and Stroll
 
 **Vibe Mode** · `ui/vibe.rs`, `vibe/menu.rs`, `vibe/panel.rs`, `vibe/panel/dump.rs`
 
@@ -538,8 +538,8 @@ Header (`Setup wizard`, `Feature tour`, `Ctrl+F` search with `↑↓`/`Enter`/`E
 **Setup Wizard & Feature Tour** · `ui/setup.rs`, `ui/setup/*`
 
 - `Enter` primary, `Back`, `Skip`, `Leave`, Tour `Done`/`Full wizard`/`Close`/`Esc`
-- 9 steps in order · Start (level), Features (4 presets + keys `1–4`), Daemon (local/remote/switch), Tools (install CLI or Reuse/Sign-in/Skip), Layout, Messages, Dictation (auto-pick/download/advanced), Sessions, Review (per-step Edit + Finish)
-- Optional Explore Tour (7 cards + keys `1–7` + theme grid + tool launchers)
+- 9 steps in order · Start (level), Features (4 presets + keys `1-4`), Daemon (local/remote/switch), Tools (install CLI or Reuse/Sign-in/Skip), Layout, Messages, Dictation (auto-pick/download/advanced), Sessions, Review (per-step Edit + Finish)
+- Optional Explore Tour (7 cards + keys `1-7` + theme grid + tool launchers)
 
 **Accounts & Subscriptions** · `ui/plugins/dashboard.rs`, `ui/accounts.rs`, `ui/accounts/editor.rs`
 
