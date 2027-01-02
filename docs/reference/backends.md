@@ -1,6 +1,6 @@
 # `hexu-ui` backends
 
-The client adapter in `hexu-ui` connects a window to an agent server. This reference covers the UI crate's `Backend` trait. For managed processes behind `hexu-server`, see [the gateway boundary](../architecture.md#two-backend-boundaries).
+The client adapter in `hexu-ui` connects a window to an agent server. This reference covers the UI crate's `Backend` trait. For managed processes behind `hexu-server`, see [the gateway boundary](https://github.com/hexuai/hexu-server/blob/main/docs/architecture.md#v10-transparent-forwarding).
 
 ## Choose a route
 

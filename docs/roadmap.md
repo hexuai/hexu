@@ -1,6 +1,6 @@
 # Roadmap
 
-Planned milestones across `hexu-ui`, Computer Use, and the managed gateway. See [Architecture](architecture.md) for the 1.0 design.
+Planned milestones across `hexu-ui`, Computer Use, and the managed gateway. See [Choosing a host](architecture.md) for available connection options.
 
 ## Desktop UI (`hexu-ui`)
 
@@ -20,26 +20,9 @@ Planned milestones across `hexu-ui`, Computer Use, and the managed gateway. See 
 - **Low-latency P2P with automatic fallback:** Negotiate direct P2P WebRTC media (ICE/DTLS/SRTP) over LAN, Tailscale, or WireGuard when UDP is reachable, falling back transparently to binary VNC over the daemon WebSocket on SSH, relay, or TCP-only links.
 - **Virtual displays and lock-screen control:** Support headless virtual display creation, dynamic resolution matching to the Desktop tab viewport, and optional remote unlock workflows without third-party host installers.
 
-## hexu 1.1+ gateway evolution
+## Gateway evolution
 
-In [1.0](architecture.md#managed-host), `hexu-server` transparently forwards traffic and supervises `hexu-paseo`. Starting in 1.1, the plan moves protocol handling, admission, event routing, and built-in services to the Rust gateway in stages.
-
-```mermaid
-flowchart LR
-    UI["hexu-ui and upstream Paseo UI"] <-->|Existing protected protocol| Gateway["hexu-server (Rust E2E endpoint)"]
-    Identity["Existing daemon keypair and server ID"] --> Gateway
-    Relay["relay.paseo.sh"] <-->|Paired relay| Gateway
-    Gateway <-->|Private local plaintext transport| Backends["Backend routing (Paseo and future backends)"]
-    Backends --> Bus["Unified event bus"]
-    Bus --> Recorder["Built-in Parquet sink (opt-in)"]
-    Bus --> Services["Native Rust plugins and Hexu services"]
-```
-
-- **Identity and admission.** Terminate existing end-to-end sessions and enforce device admission in `hexu-server`. Reuse the existing `~/.paseo/daemon-keypair.json` and `server-id` so paired clients keep the same identity without re-pairing. Preserve existing client handshake and relay compatibility through the transition.
-- **Private transport.** Carry plaintext between mutually trusted local processes on a Unix socket with `0600` permissions, a protected Windows named pipe, or a shared-memory ring. These are candidate transports. The local hop avoids a second layer of encryption while the public client connection retains its end-to-end protection.
-- **Backend routing and events.** Route to multiple backends behind `Backend` and publish normalized, backend-agnostic events on a unified event bus. Keep a stable origin on resources, replies, and subscriptions.
-- **Built-in recording.** Reuse the Rust [`hexu-parquet` writer](../plugins/parquet/writer/) as an opt-in sink. Package it with the gateway so operators can enable recording without a manual Cargo install or TypeScript plugin compilation.
-- **Native services.** Move built-in plugins and Hexu services from the Paseo fork into Rust implementations behind the shared host boundary. Stage each move so existing clients and stored data keep working.
+Existing Paseo pairings should continue to work as new connection options become available. The proposed Hexu relay would enroll separately. Check [current pairing options](guides/daemon.md#pair-another-device) before configuring a device.
 
 ## Multi-backend control plane
 
@@ -56,10 +39,9 @@ See [Interchangeable agent daemons](research/daemon-adapters.md) for additional 
 - **Automatic rollback on any fault:** Any transfer drop, digest mismatch, or target restore failure cleans up target staging and resumes the intact source microVM with zero lost state.
 - **UI and Manager integration:** Trigger via a "Migrate to host..." action in the Agent Freeze popover and via Manager tools (`agent_migrate_plan`, `agent_migrate`, `agent_migrate_status`).
 
-## Hosted service (`hexu-cloud`)
+## Hosted service
 
-- Managed cloud accounts, billing, and remote host provisioning outside the session API.
-- Direct authenticated TLS from `hexu-ui` and `hexu` CLI to tenant-isolated `hexu-server` instances.
+Persistent hosted servers and on-demand workers are planned. [Self-hosting and provider integrations](user/hosting.md) remain separate options.
 
 ## Next-wave feature program (20 parallel workstreams)
 

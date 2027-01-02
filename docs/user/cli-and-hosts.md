@@ -2,6 +2,8 @@
 
 [Install](../guides/daemon.md#installation) the standalone [CLI](https://github.com/hexuai/hexu-cli). Inspect flags and output fields with `hexu help <command>` or `hexu schema <command>`.
 
+See [where your agents run](hosting.md) to distinguish host selection from moving a session.
+
 ## Daily lifecycle commands
 
 - [`hexu start` or `hexu restart`](../guides/daemon.md#commands) with saved limits. When the running `hexu-server` supports warm handover (`handover.json`), `hexu restart` and `hexu update --apply` warm the replacement gateway in the background before transferring the listening socket (on Unix via `SCM_RIGHTS`) and rolling back automatically if warm-up fails. On cutover, established WebSocket clients reconnect cleanly to the new gateway. Use `hexu reload` to switch workers without interrupting agents or terminals. `hexu stop` ends both.
