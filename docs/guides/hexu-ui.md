@@ -104,7 +104,7 @@ Links and search results open their page at any level and raise the level when n
 
 **Switch to** raises saved level; lowering keeps hidden values. **Keyboard shortcuts**: click to record key or two-key chord; fix conflicts by rebinding/resetting; works inside focused terminals.
 
-**Text and layout** sample focuses slider (arrows adjust). **Chat → New chats** sets the default agent and model; choosing others for a new chat changes them too. The **Chat** preview reads **Text and layout** width + **Timeline & tasks** steps.
+**Text and layout** sample focuses slider (arrows adjust). **Chat → New chats** sets the default agent and model; choosing others for a new chat changes them too. Its **Keep last model**, **thinking level**, **permission mode** and **agent options** switches (off by default) start new chats with what you last picked for that agent, if it is still offered. The **Chat** preview reads **Text and layout** width + **Timeline & tasks** steps.
 
 **Notifications**: **Standard** (selected events), **Needs input** (questions/permissions), **Quiet** (desktop silent; phones alert). **Hide notification previews** replaces titles/messages with generic notice. **Send test notification** checks delivery.
 
