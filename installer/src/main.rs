@@ -45,7 +45,11 @@ fn main() {
         {
             installer::gui_windows::run_gui(&args)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            installer::gui_linux::run_gui(&args)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             installer::run_headless(&args)
         }

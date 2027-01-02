@@ -1,8 +1,13 @@
 pub mod fs_ops;
+pub mod linux_system;
 pub mod net;
 mod trust;
 pub mod win_system;
 
+#[cfg(target_os = "linux")]
+pub mod gui_linux;
+#[cfg(target_os = "linux")]
+pub mod gui_renderer;
 #[cfg(windows)]
 pub mod gui_windows;
 
@@ -50,8 +55,13 @@ impl Args {
                         .next()
                         .filter(|value| !value.as_ref().starts_with('-'))
                         .ok_or_else(|| {
+                            let example = if cfg!(windows) {
+                                "example: hexu-installer --dir C:\\Users\\you\\.local"
+                            } else {
+                                "example: hexu-installer --dir ~/.local"
+                            };
                             InstallerError::new("usage", "--dir requires a directory path")
-                                .hint("example: hexu-installer --dir C:\\Users\\you\\.local")
+                                .hint(example)
                         })?;
                     let value = value.as_ref().trim();
                     if value.is_empty() {
@@ -78,7 +88,11 @@ impl Args {
     }
 
     pub fn wants_console(&self) -> bool {
-        self.yes || self.headless || self.show_help || self.show_version || !cfg!(windows)
+        self.yes
+            || self.headless
+            || self.show_help
+            || self.show_version
+            || !(cfg!(windows) || cfg!(target_os = "linux"))
     }
 }
 
@@ -128,11 +142,23 @@ impl Component {
             Self::Cli => "hexu command line tool",
             Self::Ui => "hexu-ui desktop app",
             Self::Daemon => "hexu-server background service",
+            #[cfg(target_os = "linux")]
+            Self::Integration => "PATH, desktop entry and skills",
+            #[cfg(not(target_os = "linux"))]
             Self::Integration => "PATH, Start Menu shortcut and skills",
         }
     }
 }
 
+#[cfg(target_os = "linux")]
+pub const WELCOME_ITEMS: [(&str, &str); 4] = [
+    ("hexu", "Command line tool in bin"),
+    ("hexu-ui", "Native desktop app"),
+    ("hexu-server", "Background service and systemd user unit"),
+    ("Setup", "User PATH, desktop entry, icons and skills"),
+];
+
+#[cfg(not(target_os = "linux"))]
 pub const WELCOME_ITEMS: [(&str, &str); 4] = [
     ("hexu", "Command line tool in bin"),
     ("hexu-ui", "Native desktop app"),
@@ -150,9 +176,33 @@ pub fn done_summary_rows(outcome: &InstallOutcome) -> Vec<(&'static str, String)
     }
     rows.push(("User PATH", outcome.user_path.description().into()));
     if outcome.shortcut_path.is_some() {
+        #[cfg(target_os = "linux")]
+        rows.push(("Desktop entry", "Created with icons".into()));
+        #[cfg(not(target_os = "linux"))]
         rows.push(("Start Menu", "Shortcut created".into()));
     }
+    #[cfg(target_os = "linux")]
+    if outcome.url_handlers_registered {
+        rows.push(("URL handler", "hexu:// registered".into()));
+    }
     rows
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallOptions {
+    pub install_ui: bool,
+    pub install_daemon: bool,
+    pub install_integration: bool,
+}
+
+impl Default for InstallOptions {
+    fn default() -> Self {
+        Self {
+            install_ui: true,
+            install_daemon: true,
+            install_integration: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,6 +351,18 @@ fn version_output(program: &Path, timeout_secs: u64) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn start_probe_hint(include_arch: bool) -> &'static str {
+    if cfg!(windows) {
+        if include_arch {
+            "antivirus software may be blocking it: allow it or wait a moment, then retry (hexu needs 64-bit Windows)"
+        } else {
+            "antivirus software may be blocking it: allow it or wait a moment, then retry"
+        }
+    } else {
+        "check that the install folder is executable (not mounted noexec) and that required system libraries are present, then retry"
+    }
+}
+
 fn probe_version(program: &Path) -> bool {
     version_output(program, 30).is_some()
 }
@@ -409,7 +471,7 @@ fn install_cli(
             "io",
             format!("downloaded {} did not start", target.asset),
         )
-        .hint("antivirus software may be blocking it: allow it or wait a moment, then retry (hexu needs 64-bit Windows)"));
+        .hint(start_probe_hint(true)));
     }
 
     fs_ops::replace_executable(&staged, &dest)?;
@@ -467,7 +529,7 @@ fn download_ui_staged(
             "io",
             format!("downloaded {} did not start", target.asset),
         )
-        .hint("antivirus software may be blocking it: allow it or wait a moment, then retry"));
+        .hint(start_probe_hint(false)));
     }
 
     on_event(ProgressEvent::Step {
@@ -773,7 +835,7 @@ fn install_daemon_and_place_ui(
                 "io",
                 format!("{} did not start after unpacking", daemon_target.asset),
             )
-            .hint("antivirus software may be blocking it: allow it or wait a moment, then retry"));
+            .hint(start_probe_hint(false)));
         }
         let pkg = fs_ops::read_text(files.join("package.json"))
             .and_then(|s| serde_json::from_str::<Json>(&s).ok())
@@ -916,6 +978,15 @@ fn seed_plugins_and_skills(
 pub fn run_install(
     config: &InstallConfig,
     cancelled: &AtomicBool,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<InstallOutcome> {
+    run_install_with_options(config, InstallOptions::default(), cancelled, on_event)
+}
+
+pub fn run_install_with_options(
+    config: &InstallConfig,
+    options: InstallOptions,
+    cancelled: &AtomicBool,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<InstallOutcome> {
     check_cancelled(cancelled)?;
@@ -942,30 +1013,68 @@ pub fn run_install(
 
     let mut warnings = Vec::new();
     let ui_stage_dir = tempfile::tempdir_in(&config.prefix)?;
-    let desktop = prepare_desktop(net, ui, &opt_dir, ui_stage_dir.path(), cancelled, &mut on_event)?;
+    let desktop = if options.install_ui {
+        prepare_desktop(net, ui, &opt_dir, ui_stage_dir.path(), cancelled, &mut on_event)?
+    } else {
+        on_event(ProgressEvent::Step {
+            component: Component::Ui,
+            status: StepStatus::Skipped("Not selected".into()),
+        });
+        on_event(ProgressEvent::OverallPercent(0.60));
+        None
+    };
 
-    let (daemon_exe, daemon_tag, ui_exe) = install_daemon_and_place_ui(
-        net,
-        daemon.as_ref(),
-        desktop.as_ref(),
-        config,
-        cancelled,
-        &mut warnings,
-        &mut on_event,
-    )?;
+    let (daemon_exe, daemon_tag, ui_exe) = if options.install_daemon {
+        install_daemon_and_place_ui(
+            net,
+            daemon.as_ref(),
+            desktop.as_ref(),
+            config,
+            cancelled,
+            &mut warnings,
+            &mut on_event,
+        )?
+    } else {
+        on_event(ProgressEvent::Step {
+            component: Component::Daemon,
+            status: StepStatus::Skipped("Not selected".into()),
+        });
+        let ui_installed = if let Some(app) = desktop.as_ref() {
+            let ui_dir = active_release_dir(&opt_dir).unwrap_or_else(|| opt_dir.join("hexu-ui"));
+            let path = if app.downloaded {
+                app.place(&ui_dir)?
+            } else {
+                app.executable.clone()
+            };
+            link_ui_launcher(&opt_dir, &bin_dir, &path, &mut warnings)?;
+            Some(path)
+        } else {
+            None
+        };
+        on_event(ProgressEvent::OverallPercent(0.85));
+        (None, None, ui_installed)
+    };
     let ui_tag = desktop.and_then(|app| app.tag);
 
     check_cancelled(cancelled)?;
     on_event(ProgressEvent::Headline("Finishing setup".into()));
-    on_event(ProgressEvent::Step {
-        component: Component::Integration,
-        status: StepStatus::Active("Updating PATH and shortcuts".into()),
-    });
+    let skip_integration = config.skip_system_integration || !options.install_integration;
+    if options.install_integration {
+        on_event(ProgressEvent::Step {
+            component: Component::Integration,
+            status: StepStatus::Active("Updating PATH and desktop integration".into()),
+        });
+    } else {
+        on_event(ProgressEvent::Step {
+            component: Component::Integration,
+            status: StepStatus::Skipped("Not selected".into()),
+        });
+    }
     on_event(ProgressEvent::OverallPercent(0.90));
 
     let user = fs_ops::user_home();
     let layout = fs_ops::paseo_home::Layout::new(&user);
-    if !config.skip_system_integration && fs_ops::paseo_home::named(&user).is_none() {
+    if !skip_integration && fs_ops::paseo_home::named(&user).is_none() {
         if let Err(err) = layout.link() {
             warnings.push(format!(
                 "could not link {} and {}: {err}",
@@ -977,10 +1086,10 @@ pub fn run_install(
     // The link may be new, and hexu uses its own name for the home.
     let home = layout.rebase(&config.paseo_home);
 
-    let user_path = if config.skip_system_integration || !cfg!(windows) {
+    let user_path = if skip_integration {
         UserPathStatus::Skipped
-    } else {
-        match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
+    } else if cfg!(windows) {
+        match win_system::register_user_path(&bin_dir, skip_integration) {
             Ok(true) => UserPathStatus::Added,
             Ok(false) => UserPathStatus::AlreadyPresent,
             Err(err) => {
@@ -992,34 +1101,83 @@ pub fn run_install(
                 UserPathStatus::Failed
             }
         }
+    } else if cfg!(target_os = "linux") {
+        match linux_system::register_user_path(&bin_dir, skip_integration) {
+            Ok(true) => UserPathStatus::Added,
+            Ok(false) => UserPathStatus::AlreadyPresent,
+            Err(err) => {
+                warnings.push(format!(
+                    "Could not add {} to your PATH. Add it manually or rerun the installer. {}",
+                    bin_dir.display(),
+                    err.message
+                ));
+                UserPathStatus::Failed
+            }
+        }
+    } else {
+        UserPathStatus::Skipped
     };
 
     let mut shortcut_path = None;
     let mut url_handlers_registered = false;
-    if let Some(ui_path) = &ui_exe {
-        match win_system::create_start_menu_shortcut(ui_path, config.skip_system_integration) {
-            Ok(path) => shortcut_path = path,
-            Err(err) => warnings.push(err.message),
+    if cfg!(windows) {
+        if let Some(ui_path) = &ui_exe {
+            match win_system::create_start_menu_shortcut(ui_path, skip_integration) {
+                Ok(path) => shortcut_path = path,
+                Err(err) => warnings.push(err.message),
+            }
+            match win_system::register_url_handlers(ui_path, skip_integration) {
+                Ok(ok) => url_handlers_registered = ok,
+                Err(err) => warnings.push(err.message),
+            }
         }
-        match win_system::register_url_handlers(ui_path, config.skip_system_integration) {
-            Ok(ok) => url_handlers_registered = ok,
-            Err(err) => warnings.push(err.message),
+    } else if cfg!(target_os = "linux") && !skip_integration {
+        if let Some(ui_path) = &ui_exe {
+            let ui_launcher = fs_ops::link_path(&bin_dir, "hexu-ui");
+            let desktop_exec = if ui_launcher.exists() {
+                ui_launcher.as_path()
+            } else {
+                ui_path.as_path()
+            };
+            match linux_system::install_desktop_entry_and_icons(desktop_exec, skip_integration) {
+                Ok(path) => shortcut_path = path,
+                Err(err) => warnings.push(err.message),
+            }
+            match linux_system::register_url_handlers(shortcut_path.as_deref(), skip_integration) {
+                Ok(ok) => url_handlers_registered = ok,
+                Err(err) => warnings.push(err.message),
+            }
+        }
+        if let Some(daemon_path) = &daemon_exe {
+            let daemon_launcher = fs_ops::link_path(&bin_dir, "hexu-server");
+            let unit_exec = if daemon_launcher.exists() {
+                daemon_launcher.as_path()
+            } else {
+                daemon_path.as_path()
+            };
+            if let Err(err) =
+                linux_system::install_systemd_user_unit(unit_exec, &config.prefix, skip_integration)
+            {
+                warnings.push(err.message);
+            }
         }
     }
 
     // `hexu plugins sync` takes this lock itself, so release it once our own changes are done.
     drop(lock);
-    seed_plugins_and_skills(&hexu_exe, config, &home, daemon_exe.is_some(), &mut warnings);
+    if options.install_integration {
+        seed_plugins_and_skills(&hexu_exe, config, &home, daemon_exe.is_some(), &mut warnings);
 
-    let summary = if warnings.is_empty() {
-        "Setup complete"
-    } else {
-        "Completed with warnings"
-    };
-    on_event(ProgressEvent::Step {
-        component: Component::Integration,
-        status: StepStatus::Done(summary.into()),
-    });
+        let summary = if warnings.is_empty() {
+            "Setup complete"
+        } else {
+            "Completed with warnings"
+        };
+        on_event(ProgressEvent::Step {
+            component: Component::Integration,
+            status: StepStatus::Done(summary.into()),
+        });
+    }
     on_event(ProgressEvent::Headline("hexu is installed".into()));
     on_event(ProgressEvent::OverallPercent(1.0));
 
@@ -1045,6 +1203,14 @@ pub fn launch_ui(ui_exe: &Path, prefix: &Path) -> Result {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
+        cmd.env_remove(key);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1248,10 +1414,15 @@ mod tests {
             );
         }
 
-        let gui_source = include_str!("gui_windows.rs");
-        assert!(
-            !gui_source.to_ascii_lowercase().contains("hexud"),
-            "gui_windows.rs must not contain stale hexud text"
-        );
+        for (name, source) in [
+            ("gui_windows.rs", include_str!("gui_windows.rs")),
+            ("gui_linux.rs", include_str!("gui_linux.rs")),
+            ("gui_renderer.rs", include_str!("gui_renderer.rs")),
+        ] {
+            assert!(
+                !source.to_ascii_lowercase().contains("hexud"),
+                "{name} must not contain stale hexud text"
+            );
+        }
     }
 }

@@ -1,4 +1,4 @@
-name: Windows installer CI
+name: Installer CI
 
 on:
   pull_request:
@@ -20,20 +20,41 @@ defaults:
 
 jobs:
   linux:
-    name: Test on Linux and cross-check Windows GNU
+    name: Test on Linux, verify static musl build, and cross-check Windows GNU
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-      - name: Prepare Rust and MinGW
+      - name: Prepare Rust, musl, Xvfb, and MinGW
         run: |
-          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-gnu
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-unknown-linux-musl --target x86_64-pc-windows-gnu
           rustup default 1.101.0
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
-      - run: cargo test --locked
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 musl-tools xvfb binutils file
+      - name: Run unit, integration, and headless renderer tests
+        run: cargo test --locked
+      - name: Run Xvfb live X11 window open/paint/close smoke test
+        run: xvfb-run -a cargo test --locked --test linux_gui x11_live_window_open_paint_and_close_smoke -- --ignored
+      - name: Build static x86_64-unknown-linux-musl installer and verify zero NEEDED libs
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          RUSTFLAGS: -C target-feature=+crt-static -C link-self-contained=yes -C relocation-model=static
+        run: |
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+          bin="target/x86_64-unknown-linux-musl/release/hexu-installer"
+          ls -lh "$bin"
+          file_out="$(file "$bin")"
+          echo "$file_out"
+          echo "$file_out" | grep -q "statically linked"
+          if readelf -d "$bin" 2>/dev/null | grep -q "NEEDED"; then
+            echo "ERROR: dynamic shared library dependencies found:"
+            readelf -d "$bin" | grep "NEEDED"
+            exit 1
+          fi
+          "$bin" --version
+          "$bin" --help >/dev/null
       - name: Download a released hexu CLI
         shell: bash
         run: |
