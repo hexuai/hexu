@@ -1,4 +1,4 @@
-name: Desktop packages
+name: Desktop release
 
 on:
   push:
@@ -10,7 +10,10 @@ on:
         type: string
         required: false
   pull_request:
-    paths: ['packaging/**', '.github/workflows/packages-release.yml']
+    paths:
+      - 'installer/**'
+      - 'packaging/**'
+      - '.github/workflows/packages-release.yml'
 
 permissions:
   contents: read
@@ -42,7 +45,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           UI_TAG: ${{ inputs.ui_tag }}
         run: |
-          tag=${UI_TAG:-$(gh release view -R hexuai/hexu-ui --json tagName -q .tagName)}
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag=${UI_TAG:-hexu-ui-v${GITHUB_REF_NAME#hexu-packages-v}}
+          else
+            tag=${UI_TAG:-$(gh release view -R hexuai/hexu-ui --json tagName -q .tagName)}
+          fi
           [[ "$tag" =~ ^hexu-ui-v([0-9]+\.[0-9]+\.[0-9]+)(-[1-9][0-9]*)?$ ]]
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -83,7 +90,7 @@ jobs:
           if [[ "$FORMAT" == dmg ]]; then
             if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
               # The UI release publishes Linux and Windows before both slices arrive.
-              for attempt in {1..40}; do
+              for _ in {1..40}; do
                 count=$(gh release view "$UI_TAG" -R hexuai/hexu-ui --json assets \
                   --jq '[.assets[].name | select(test("^hexu-ui-macos-(aarch64|x86_64)([.]sha256)?$"))] | length')
                 if [[ "$count" == 4 ]]; then break; fi
@@ -142,13 +149,51 @@ jobs:
           for asset in *."$FORMAT"; do sha256sum "$asset" > "$asset.sha256"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: desktop-${{ matrix.format == 'dmg' && 'macos' || 'linux' }}-${{ matrix.format }}
+          name: desktop-${{ matrix.format == 'dmg' && 'macos' || 'required-linux' }}-${{ matrix.format }}
           path: packaging/dist/
           if-no-files-found: error
+          overwrite: true
+
+  windows:
+    name: Test and build Windows x64 installer
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: installer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+      - name: Test the installer on Windows
+        env:
+          HEXU_TEST_WINDOWS_SYSTEM: '1'
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Build the installer and checksum
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path dist -Force
+          $name = 'hexu-installer-windows-x64.exe'
+          Copy-Item target/x86_64-pc-windows-msvc/release/hexu-installer.exe "dist/$name"
+          $installer = Start-Process -FilePath (Resolve-Path "dist/$name") -ArgumentList '--version' -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { exit $installer.ExitCode }
+          $digest = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          # Write a portable checksum file with a single LF.
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path dist) "$name.sha256"), "$digest  $name`n")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-required-windows-x64
+          path: installer/dist/
+          if-no-files-found: error
+          overwrite: true
 
   publish:
-    needs: [source, package]
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'hexu-packages-v')
+    needs: [source, package, windows]
     runs-on: *runner
     permissions:
       contents: write
@@ -156,30 +201,42 @@ jobs:
       - *github_cli
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: desktop-linux-*
+          pattern: desktop-required-*
           merge-multiple: true
           path: release
-      - working-directory: release
+      - name: Verify Windows and Linux release assets
+        working-directory: release
+        run: |
+          files=(hexu-installer-windows-x64.exe hexu-ui-linux-x64.AppImage hexu-ui-linux-x64.flatpak)
+          LC_ALL=C sort -k2 -- "${files[@]/%/.sha256}" > SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+      - name: Publish the desktop release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'hexu-packages-v')
+        working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
           UI_TAG: ${{ needs.source.outputs.tag }}
         run: |
-          LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" --clobber -- *
+          tag=$GITHUB_REF_NAME
+          title="Hexu v${tag#hexu-packages-v}"
+          if gh release view "$tag" --json assets > "$RUNNER_TEMP/desktop-release.json"; then
+            # Keep the macOS entry when rerunning after the DMG has been attached.
+            if jq -e 'any(.assets[]; .name == "hexu-ui-macos.dmg")' "$RUNNER_TEMP/desktop-release.json" >/dev/null; then
+              gh release download "$tag" -p 'hexu-ui-macos.dmg*'
+              sha256sum --strict -c hexu-ui-macos.dmg.sha256
+              LC_ALL=C sort -k2 -o SHA256SUMS SHA256SUMS hexu-ui-macos.dmg.sha256
+            fi
+            gh release upload "$tag" --clobber -- hexu-installer-windows-x64.exe{,.sha256} \
+              hexu-ui-linux-x64.{AppImage,flatpak}{,.sha256} SHA256SUMS
+            gh release edit "$tag" --title "$title"
           else
-            gh release create "$TAG" --verify-tag --latest=false \
-              --notes "Desktop packages for hexuai/hexu-ui@$UI_TAG. Verify downloads with SHA256SUMS." -- *
+            gh release create "$tag" --verify-tag --title "$title" --latest=true \
+              --notes "Windows installer and desktop packages for hexuai/hexu-ui@$UI_TAG. Verify downloads with SHA256SUMS." -- *
           fi
 
   dmg:
-    needs: [source, publish]
-    if: >-
-      !cancelled() && needs.source.result == 'success' &&
-      (github.ref_type != 'tag' || needs.publish.result == 'success')
+    needs: source
     runs-on: *runner
     timeout-minutes: 30
     strategy:
@@ -191,7 +248,9 @@ jobs:
 
   publish-macos:
     needs: [publish, dmg]
-    if: needs.publish.result == 'success' && needs.dmg.result == 'success'
+    if: >-
+      github.ref_type == 'tag' && startsWith(github.ref_name, 'hexu-packages-v') &&
+      needs.publish.result == 'success' && needs.dmg.result == 'success'
     runs-on: *runner
     permissions:
       contents: write
@@ -199,14 +258,18 @@ jobs:
       - *github_cli
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: desktop-*
-          merge-multiple: true
+          name: desktop-macos-dmg
           path: release
       - working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          tag=$GITHUB_REF_NAME
+          sha256sum --strict -c hexu-ui-macos.dmg.sha256
+          for file in hexu-installer-windows-x64.exe hexu-ui-linux-x64.{AppImage,flatpak}; do
+            gh release download "$tag" -p "$file.sha256"
+          done
           LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          gh release upload "$GITHUB_REF_NAME" --clobber -- hexu-ui-macos.dmg{,.sha256} SHA256SUMS
+          gh release upload "$tag" --clobber -- hexu-ui-macos.dmg{,.sha256}
+          gh release upload "$tag" --clobber -- SHA256SUMS
