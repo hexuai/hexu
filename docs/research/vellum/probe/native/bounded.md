@@ -12,11 +12,11 @@
 
 ### Ordinary rows
 
-Unlike [single snapshot](README.md#single-subscription-measurements) (timed to apply on another VM), scan includes verify+release – compare peak RAM, not throughput. 20,000-row window verified 1,000,000 rows in 50 windows (1 conn): peak RSS 124,152 KiB (121.24 MiB, ~97.2%<4,417,928 KiB), 187.15 s incl. releases. Earlier fill timed out during server snapshot; partial scan caught missing rows, writer resumed at 519,900.
+Unlike [single snapshot](README.md#single-subscription-measurements) (timed to apply on another VM), scan includes verify+release - compare peak RAM, not throughput. 20,000-row window verified 1,000,000 rows in 50 windows (1 conn): peak RSS 124,152 KiB (121.24 MiB, ~97.2%<4,417,928 KiB), 187.15 s incl. releases. Earlier fill timed out during server snapshot; partial scan caught missing rows, writer resumed at 519,900.
 
 ### Packed archive
 
-[blocks.rs](src/blocks.rs): little-endian ID/page columns, first 9 body B, shared 1,015 B padding suffix once/block, Zstd level 1+Base64 in unchanged string field; keys 0–9,999→logical IDs 0–999,999,999. Verifies every ID, page, 9 B prefix, shared suffix once/block without expanding 1 TB (stored bodies: 179,126,544 B; fixture-specific, unsuitable for real chat; builds columns directly without ingesting 1 TB).
+[blocks.rs](src/blocks.rs): little-endian ID/page columns, first 9 body B, shared 1,015 B padding suffix once/block, Zstd level 1+Base64 in unchanged string field; keys 0-9,999→logical IDs 0-999,999,999. Verifies every ID, page, 9 B prefix, shared suffix once/block without expanding 1 TB (stored bodies: 179,126,544 B; fixture-specific, unsuitable for real chat; builds columns directly without ingesting 1 TB).
 
 |Run|Rows/win|Win|Verified logical|Elapsed|Peak RSS|
 |---|---:|---:|---:|---:|---:|

@@ -6,7 +6,7 @@ Model picker displays prices without enabling Fast; reasoning menu shows effort 
 
 ## Interpreting the numbers
 
-- **Effort:** changes token/call volume, not per-token rate ("more tokens" = tendency). [Anthropic example](https://platform.claude.com/docs/en/build-with-claude/thinking/examples/comparing-effort-levels) (3 runs, 1 prompt): Opus 5.5 Max used ~5–10× Extra High output tokens (that model only).
+- **Effort:** changes token/call volume, not per-token rate ("more tokens" = tendency). [Anthropic example](https://platform.claude.com/docs/en/build-with-claude/thinking/examples/comparing-effort-levels) (3 runs, 1 prompt): Opus 5.5 Max used ~5 to 10x Extra High output tokens (that model only).
 - **Speed:** vs standard speed, same model (included usage/credits/API prices differ; differing input/output factors both shown).
 - **Model multipliers:** agent credit scale (`≈` = estimate/rounded); per-request context thresholds apply.
 - **No number:** no matching published rate; custom deployments, legacy plans, promotions, routing affect billing.

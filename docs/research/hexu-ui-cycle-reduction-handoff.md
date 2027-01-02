@@ -1,4 +1,4 @@
-# hexu-ui Interaction Catalog & 50% CPU/GPU Cycle Reduction – Handoff
+# hexu-ui Interaction Catalog & 50% CPU/GPU Cycle Reduction - Handoff
 
 Checkpoint for reducing `hexu-ui` CPU and GPU work. The [interaction catalog](hexu-ui-interaction-catalog.md) was complete at this checkpoint. The performance target remained open.
 
@@ -89,7 +89,7 @@ Weighted mean `17.84 → 16.11 µs` (−9.7%). `Diff` `--bench-render` fragments
 
 **Wave 3A. Graph, allocation and rasterization**
 
-- `tour.resources_to_graph` starts `paseo-graph` in `hexu-ui/src/ui/agent_graph.rs` (~55%–70% process CPU across four pinned cores). Procedural `skybox::image(limit)` generation/resizing competes for L3 and CPU on later interactions. Add cancellation via `owner.strong_count() != 0` and cache immutable images by `limit` in `agent_graph::skybox`/`atlas`.
+- `tour.resources_to_graph` starts `paseo-graph` in `hexu-ui/src/ui/agent_graph.rs` (~55%-70% process CPU across four pinned cores). Procedural `skybox::image(limit)` generation/resizing competes for L3 and CPU on later interactions. Add cancellation via `owner.strong_count() != 0` and cache immutable images by `limit` in `agent_graph::skybox`/`atlas`.
 - Optimize `Recording::finish` / `pane/gpu.rs::upload_meshes`. `tris_overlap_rect` leads non-allocator hexu-ui symbols in `perf`. `alloc`/`realloc` take ~25% of UI cycles. In `pane/gpu.rs::tris_overlap_rect` and `Batches::add_exact`, precompute triangle bounds or skip exact tests for disjoint coarse areas. Reuse `Vec` scratch.
 - UI thread shares are ~10% SVG (`tiny_skia`/`usvg`), ~18% fonts (`skrifa` hinting/`vello_common`). `hexu-ui/src/icon_atlas.rs` preloads only `SHELL_16/14/12`. Other icons rasterize synchronously via `resvg` on first use, including `Settings`. Investigate broader background preload and bounded `icon_atlas.rs` caching of immutable white `Kind::Ui` bitmaps.
 
@@ -107,7 +107,7 @@ First-use icons and font-weight/monospace glyphs affect all four measured transi
 - `tools.schedules_content` (16.3M) · In `schedules.rs` parse ISO `next_run_at` once on `SchedulesListed`. Avoid per-frame `jiff` parsing, allocations and repeated row formatting/layout.
 - `explorer.file_content` (17.8M) · Check `explorer.rs` `show_code` highlighting and monospace shaping.
 
-Also optimize `tour.graph_to_settings` (`settings.rs`, 8–16 `Appearance` previews) and `tour.spydr_to_resources` (`processes.rs`, 36 rows plus storage/disk).
+Also optimize `tour.graph_to_settings` (`settings.rs`, 8-16 `Appearance` previews) and `tour.spydr_to_resources` (`processes.rs`, 36 rows plus storage/disk).
 
 Remove timeline pinning double passes on `tab.hover.press`, `sidebar.workspace` and `tour.conversation_to_split`. Fix `Conversation: due = 60` in `vendor/egui/src/containers/scroll_area.rs`. Physics repaints every `--bench-render` frame despite zero pixel movement in `--bench-digest`. Preserve exact parity.
 
@@ -117,13 +117,13 @@ Remove timeline pinning double passes on `tab.hover.press`, `sidebar.workspace` 
 
 `bench/interactions/gpu.rs` clears and redraws every frame. One blended full-screen `fs_main_gamma_fast` quad with `LoadOp::Clear` already costs 8.40 µs at idle clocks. Forty unbatched scissor draws add ~4 µs, each extra layer ~4.4 µs.
 
-1. Pack retained `u32` indices into shared `Chunk` on frame 1 in `pane/gpu.rs`. Target two draws total for `Sidebar` (23 rows, 46 draws) and `Conversation` (15 rows, 33 draws), saving 40–70 `draw_indexed` calls and viewport/scissor changes before `fold()` at `STILL = 4`.
+1. Pack retained `u32` indices into shared `Chunk` on frame 1 in `pane/gpu.rs`. Target two draws total for `Sidebar` (23 rows, 46 draws) and `Conversation` (15 rows, 33 draws), saving 40-70 `draw_indexed` calls and viewport/scissor changes before `fold()` at `STILL = 4`.
 2. Audit >1.2× overdraw with `HEXU_UI_BENCH_SHADER_STATS=1` on `Home`, `Sidebar`, `Conversation`, `Split`, `Diff`, `palette.*` and `lightbox.*`. Remove redundant layers among three same-depth fills from `page.rs` `paseo_composer_panel` and `CentralPanel` painting `p.surface0` over `app_frame.rs` `paint_card_fill(p.surface0)`. Cross-callback geometry culling requires `CallbackTrait::occluders` and dynamic culling.
 3. Investigate cross-callback batching, `Unorm8x4` versus `u32` color unpack in `vs_main` and single-pass opaque `egui-wgpu` rendering respecting the RADV `blend: None` hazard.
 
 ## Next steps when resuming
 
-Work through 3A–3C above, then [verify Wave 4](#acceptance-criteria). Measure full frames (`bench/interactions` and `--bench-render`) and damage tracking (`HEXU_UI_BENCH_DAMAGE=1` matches Linux Vulkan `winit.rs`). Aim below 8.92 µs full-frame and improve on 2.7–6.9 µs damage-tracked.
+Work through 3A-3C above, then [verify Wave 4](#acceptance-criteria). Measure full frames (`bench/interactions` and `--bench-render`) and damage tracking (`HEXU_UI_BENCH_DAMAGE=1` matches Linux Vulkan `winit.rs`). Aim below 8.92 µs full-frame and improve on 2.7-6.9 µs damage-tracked.
 
 ## Quick reproduction commands
 

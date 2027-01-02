@@ -32,11 +32,11 @@ Catalog/graph consume bodies+check counts (no full parse/layout/render); Spaceti
 
 ## What this comparison can decide
 
-[sqlite.rs](src/workload/sqlite.rs)+[workload.rs](src/workload.rs) share gen, calibration, scope pick, decode (SpacetimeDB predated extraction). Exact match: 260,720 base pages, 301,798,032 encoded B, 150 calibrated pages; parsed 18,368,425 B (latest), 37,178,644 B (warm), 18,810,219 B (older); SQLite passed `PRAGMA quick_check`. Warm open conns (SQLite: read tx/query; SpacetimeDB: new sub/query; stops pre-tx-close/unsub). Excludes subscribed cache hits, remote SQLite, shipped hexu-ui schema, concurrent writers, cold boot – not general speed ratio. hexu-ui: local reads for history, keep small shared views subscribed while visible ([sync.md](../../sync.md), [history.md](../../history.md#capture-and-storage)).
+[sqlite.rs](src/workload/sqlite.rs)+[workload.rs](src/workload.rs) share gen, calibration, scope pick, decode (SpacetimeDB predated extraction). Exact match: 260,720 base pages, 301,798,032 encoded B, 150 calibrated pages; parsed 18,368,425 B (latest), 37,178,644 B (warm), 18,810,219 B (older); SQLite passed `PRAGMA quick_check`. Warm open conns (SQLite: read tx/query; SpacetimeDB: new sub/query; stops pre-tx-close/unsub). Excludes subscribed cache hits, remote SQLite, shipped hexu-ui schema, concurrent writers, cold boot - not general speed ratio. hexu-ui: local reads for history, keep small shared views subscribed while visible ([sync.md](../../sync.md), [history.md](../../history.md#capture-and-storage)).
 
 ## Reproduction
 
-[Build](README.md#reproduction) (SQLite dev files for `rusqlite`). From fresh test dir with same [histograms](workload.md#reproduction) (preserve between runs – source DB can change during collection), run release binary by path; writes private `history-probe.db` (synthetic only; refuses overwrite):
+[Build](README.md#reproduction) (SQLite dev files for `rusqlite`). From fresh test dir with same [histograms](workload.md#reproduction) (preserve between runs - source DB can change during collection), run release binary by path; writes private `history-probe.db` (synthetic only; refuses overwrite):
 
 ```sh
 probe=./native/target/release/history-probe

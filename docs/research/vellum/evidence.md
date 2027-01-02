@@ -1,6 +1,6 @@
 # What evidence should survive an agent session?
 
-**Save observations behind every status – who reported, when, what followed.** "Failed" alone can’t separate quota exhaustion, denied perm, partial refusal, tool crash. Extends [history capture](history.md#capture-and-storage); availability depends on provider/plugin/perms/policy (unexposed fields can’t replay).
+**Save observations behind every status - who reported, when, what followed.** "Failed" alone can’t separate quota exhaustion, denied perm, partial refusal, tool crash. Extends [history capture](history.md#capture-and-storage); availability depends on provider/plugin/perms/policy (unexposed fields can’t replay).
 
 ## Evidence to capture first
 
@@ -8,7 +8,7 @@ Keep stable IDs/relationships in [observation record](history.md#what-one-observ
 
 ## Quota history is a time series
 
-`plugins/paseo-subscriptions/docs/usage.md` keeps ≤48 points/window, compresses unchanged readings, clears on reset, lacks agent-level cost – capture pre-reset. Separate per-window series (short, weekly, model pools, credits, overage, spend caps); store used vs remaining; separate provider limits/local ceilings; keep reset timestamp+uncertainty; link attempts to dispatch-time account assignment (UTC): `10:00` Acct A 96% used (5h)/51% weekly→simultaneous, neither proves exhaustion; `10:02` Attempt 7 HTTP 429 no bucket→throttled, window unknown; `10:03` refresh fails switching to B→A stale (never zero); `10:04` Attempt 8 on B completes, linked to 7→recovered post-switch (causality unproven); `11:00` new 5h window on A 2% used→new series (drop≠refunded usage). Enables burn rate, stale samples, blocked time, recoveries; don’t attribute account-wide deltas to 1 agent when other clients could share account.
+`plugins/paseo-subscriptions/docs/usage.md` keeps ≤48 points/window, compresses unchanged readings, clears on reset, lacks agent-level cost - capture pre-reset. Separate per-window series (short, weekly, model pools, credits, overage, spend caps); store used vs remaining; separate provider limits/local ceilings; keep reset timestamp+uncertainty; link attempts to dispatch-time account assignment (UTC): `10:00` Acct A 96% used (5h)/51% weekly→simultaneous, neither proves exhaustion; `10:02` Attempt 7 HTTP 429 no bucket→throttled, window unknown; `10:03` refresh fails switching to B→A stale (never zero); `10:04` Attempt 8 on B completes, linked to 7→recovered post-switch (causality unproven); `11:00` new 5h window on A 2% used→new series (drop≠refunded usage). Enables burn rate, stale samples, blocked time, recoveries; don’t attribute account-wide deltas to 1 agent when other clients could share account.
 
 ## Record the actor behind a denial
 

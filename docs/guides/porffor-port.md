@@ -19,7 +19,7 @@ The output is `dist/hexu-server-<host>` (with `.exe` on Windows) and its checksu
 
 ## Record and replay
 
-Follows [Rust Anything](https://github.com/erkamyaman/rust-anything/tree/9dde0cbec5d146f7d902fc3a61b66f96f15b92a1#how-it-works) (`record`/`replay`/`lift`); match commit/lockfile across builds. [porffor-replay.py](https://github.com/hexuai/hexu-server/blob/main/scripts/porffor-replay.py) runs each CLI in an empty temp home:
+Verify native CLI parity by recording reference CLI behavior (`record`) and replaying it against the compiled binary (`replay`) at matching commits and lockfiles. [porffor-replay.py](https://github.com/hexuai/hexu-server/blob/main/scripts/porffor-replay.py) runs each CLI in an empty temp home:
 
 ```sh
 set -e

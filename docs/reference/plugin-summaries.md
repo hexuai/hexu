@@ -30,7 +30,7 @@ Register read-only RPC `manager.summary` (input `{}`), returning:
 
 `manager_plugin_summaries` (`manager.plugins.summaries`):
 - `action: "list"`: discovers built-in + manifest-declared summaries (`enabled`, `installed`, `source`, `hasAdapter`, `rpcMethod`).
-- `action: "read"` (opt `pluginId`, opt `timeoutMs` `200`–`3000`, default `2500`): reads one or all in parallel.
+- `action: "read"` (opt `pluginId`, opt `timeoutMs` `200` to `3000`, default `2500`): reads one or all in parallel.
 
 Precedence: prefers plugin `manager.summary` RPC when RPC caller exists (e.g. `paseo.invokePluginRpc`), preserving valid `status: "unavailable"`. Falls back to built-in read-only adapter if unimplemented or no RPC caller.
 
@@ -46,7 +46,7 @@ Responses are marked `untrusted: true` and normalized:
 | Plugin | `manager.summary` | Built-in fallback | Headless (no `hexu-ui`) |
 | --- | --- | --- | --- |
 | `cua-driver` | Implemented in plugin | `<PASEO_HOME>/plugin-data/cua-driver/cua-state.json` (omits custom paths; `liveDriverChecked: false`) | Yes (config/takeover) |
-| `sortie` | Implemented in plugin | `listSortieSessions` on daemon host | Yes |
+| `sortie` (Plugin Shop) | Implemented in plugin | `listSortieSessions` on daemon host | Yes |
 | `yolo` | Supported if provided | `yolo.status` RPC; else `plugin-data/yolo/state.json` (fallback `plugin-data/paseo-yolo/state.json`; `historyAvailable: false`, no fake `approvedCount`) | State only; history needs RPC |
 | `cleanup` | Supported if provided | `stuck.list` RPC (omits subagent descriptions); `unavailable` without RPC | Needs RPC |
 | `alias` | Supported if provided | `plugin-settings/alias/aliases.json` (fallback `plugin-settings/paseo-alias/aliases.json`; names/counts only; omits expansions) | Yes |

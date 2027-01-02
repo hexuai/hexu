@@ -1,6 +1,6 @@
 # Does live synchronization justify another database?
 
-**Keep local archive in SQLite; existing daemon for agent updates.** Pilot SpacetimeDB only for multi-client decisions a host acts on post-UI-close – start with shared deferrals, move workflows only after proving recovery from missed events/ambiguous commands. Unlike [sqlite.md](probe/native/sqlite.md) (opening content), this measures connected-viewer wait for next committed row (no rendered frames).
+**Keep local archive in SQLite; existing daemon for agent updates.** Pilot SpacetimeDB only for multi-client decisions a host acts on post-UI-close - start with shared deferrals, move workflows only after proving recovery from missed events/ambiguous commands. Unlike [sqlite.md](probe/native/sqlite.md) (opening content), this measures connected-viewer wait for next committed row (no rendered frames).
 
 ## What hexu-ui could remove
 
@@ -28,7 +28,7 @@ Production pilot of [deferral prototype](README.md#workspace-deferral-prototype)
 |SpacetimeDB B|117.311/1,013.141/2,232.569|51.347/542.492/718.731|132.560/25.824|
 |SQLite B|21.968/350.402/763.336|10.227/122.331/187.261|0.640/0.523|
 
-Order top→bottom; ranks 35/67/70 of 70; snapshots=single runs incl. setup. Initial 20-row connects: 0.172–0.442 ms (disk SQLite), 21.725–415.076 ms (SpacetimeDB). Server peak RSS: 435,448 KiB (A), 437,180 KiB (B) (incl. runtime overhead; not per-viewer RAM).
+Order top→bottom; ranks 35/67/70 of 70; snapshots=single runs incl. setup. Initial 20-row connects: 0.172-0.442 ms (disk SQLite), 21.725-415.076 ms (SpacetimeDB). Server peak RSS: 435,448 KiB (A), 437,180 KiB (B) (incl. runtime overhead; not per-viewer RAM).
 
 **4-viewer winner flipped with order.** Run A 1-min load 48.56 on 30 CPUs; cases ran sequentially on busy shared disk; memory control shows cheap non-durable relay without attributing stalls to storage (don’t infer concurrency speedups/subtract from history run). **SQLite:** WAL+`synchronous=FULL`, fixed binary TCP frame, shared writer/relay thread, 1 thread/reader, post-commit send, 1 page, writes pause during reg; no auth/multiplexing/ACLs/slow-client recovery (not daemon benchmark). **SpacetimeDB 2.19.0:** separate process, Rust SDK uncompressed WS, confirmed reads, generated bindings, fresh conn/viewer, TS reducer (not Rust). **Both omit:** WAN latency, prod auth, compaction, rendering, write backlogs. Power-loss commit equivalence unproven.
 

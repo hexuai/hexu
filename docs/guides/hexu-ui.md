@@ -18,12 +18,12 @@ Run coding agents across [backends](../reference/backends.md) and review work be
 
 | Platform | Steps and requirements |
 | --- | --- |
-| Linux x64 | `hexu-ui-linux-x64` or `hexu-ui-linux-x64.AppImage`; `chmod +x` (or properties). Needs glibc 2.28+, Vulkan/OpenGL, Wayland/X11. |
+| Linux x64 | `hexu-installer-linux-x64` (3.7 MB static musl GUI installer), `hexu-ui-linux-x64`, or `hexu-ui-linux-x64.AppImage`; `chmod +x` (or properties). `hexu-ui` needs glibc 2.28+, Vulkan/OpenGL, Wayland/X11. |
 | Linux Flatpak | `flatpak install --user ./hexu-ui-linux-x64.flatpak`, then `flatpak run ai.hexu.app` ([details](https://github.com/hexuai/hexu-ui/blob/main/linux/README.md#flatpak)). |
 | macOS 13+ | Universal `hexu-ui-macos.dmg`; run `hexu.app` or drag to Applications. Unnotarized: **System Settings → Privacy & Security**. |
 | Windows 10+ x64 | `hexu-ui-windows-x64.exe` from writable folder (in-place updates). Unsigned: verify SHA-256; in Edge choose **… → Keep**, then **Delete ⌄ → Keep anyway** (on launch: **More info → Run anyway**). State: `%APPDATA%\hexu-ui`, `%LOCALAPPDATA%\hexu-ui`. |
 
-Select **Install hexu** in the [wizard](#setup-wizard) or **Settings → Updates**. Check the destination first. This adds Windows Start/Linux app menu entries or copies to `/Applications` or `~/Applications` on macOS. Linux/macOS also support [`install.sh`](../../install.sh).
+Select **Install hexu** in the [wizard](#setup-wizard) or **Settings → Updates**. Check the destination first. This adds Windows Start/Linux app menu entries or copies to `/Applications` or `~/Applications` on macOS. Linux/macOS also support [`install.sh`](https://github.com/hexuai/hexu-cli/blob/main/install.sh).
 
 Downloads use SHA-256. Existing `hexu` in `~/.local/bin` (`$HEXU_PREFIX/bin`) stays. No `PATH` change needed. Failed downloads leave the app installed. Select **Retry hexu CLI** online. **Not now** dismisses for this session, **Don't ask again** permanently.
 
@@ -65,8 +65,9 @@ The desktop wizard opens on first launch. Reopen it via **Settings → Setup wiz
 3. Keep the connection, choose **Install and start** locally, or choose **Connect to another computer**. For another computer, paste its complete pairing link or enter its WebSocket address. Use **Skip for now** to set up a connection later.
 4. Review detected tools, paths and logins (`PATH`, Homebrew, winget, MSYS2). If none, check Node.js/npm and choose **Install and set up**. hexu verifies downloads and rescans. **Installation details** gives the manual command.
 5. **Reuse** copies file logins into private local Subscriptions profiles, preserving originals. Sign in again on expiry. Alternatively **Sign in fresh** (Keychain or older Subscriptions plugin) or **Skip**. Manage remote accounts in host [Subscriptions](#subscriptions).
-6. Preview layout, [**Feel**](#playful-or-calm), send shortcut and alerts. **Enable dictation** downloads a language/hardware-matched model. **Show advanced settings** selects provider, model and device.
-7. Review and **Finish** to save desktop preferences. **Choose sessions** opens import.
+6. **Connect your tools** (skippable) lets you pick from popular built-in Connectors (staged as read-only, lazy-on-demand MCP entries) and jump to **Settings → Connectors** after setup.
+7. Preview layout, [**Feel**](#playful-or-calm), send shortcut and alerts. **Enable dictation** downloads a language/hardware-matched model. **Show advanced settings** selects provider, model and device.
+8. Review and **Finish** to save desktop preferences. **Choose sessions** opens import.
 
 **Leave without saving** keeps immediate connection, installation, account and voice changes.
 
@@ -95,8 +96,8 @@ The desktop wizard opens on first launch. Reopen it via **Settings → Setup wiz
 | Level | Pages | More on pages of a lower level |
 | --- | --- | --- |
 | Simple | Appearance, Text and layout, Chat, Notifications, Updates | |
-| Standard (default) | Animations & effects, Sidebar, Keyboard shortcuts, Timeline & tasks, Voice, Agents, Manager, Skills, Plugins, Budgets, Connection, Local daemon, Bug reports | Window titlebar; code font, reading width, split view; sending while an agent runs, conversation display; alert events |
-| Expert | Git, Performance, Doctor | Agent shell, metadata, system prompt, tools, workspace limits; Manager request log; resource limits, mounts and migration check |
+| Standard (default) | Animations & effects, Sidebar, Keyboard shortcuts, Timeline & tasks, Voice, Agents, Manager, Skills, Plugins, Connectors, MCP, Budgets, Connection, Local daemon, Bug reports | Window titlebar; code font, reading width, split view; sending while an agent runs, conversation display; alert events |
+| Expert | Git, Performance (including Adaptive prefetch), Doctor | Agent shell, metadata, system prompt, tools, workspace limits; Manager request log; resource limits, mounts and migration check |
 | Experimental | Experimental: microVMs, Auto-optimize, compiled plugins, plugin catalog, Agent Freeze, Shared Board, each with its risk | Building plugins from source |
 
 Links and search results open their page at any level and raise the level when needed.
@@ -148,7 +149,7 @@ hexu **Start**, **Reload** (worker only; update launcher or Restart if missing),
 
 **+** opens libghostty-vt terminal or browser; all connected clients (desktop, mobile, and compatible Paseo clients) share terminals (size/colors follow last active).
 
-Drag agent, terminal, browser or Computer Use tabs to edges to split. Drop headers on centers to swap. Right-click to split, **Show in place of** or close. Drag dividers to resize. **Settings → Text and layout → Split pane gap** allows 0–12 px (reset 2 px).
+Drag agent, terminal, browser, file preview, or Computer Use tabs to edges to split. Drop headers on centers to swap. Right-click to split, **Show in place of** or close. Drag dividers to resize. **Settings → Text and layout → Split pane gap** allows 0 to 12 px (reset 2 px).
 
 | Action | Default (`Cmd` on macOS) |
 | --- | --- |
@@ -220,7 +221,7 @@ Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of th
 
 Manager can inspect current settings, open **Execution timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `hexu`, it can read `hexu config` and set [experimental `ugit`](daemon.md#git-executable).
 
-Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
+Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Subscriptions, and installed Plugin Shop extensions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
 
 **Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/manager/README.md#action-reference) and [live window access](../../plugins/manager/README.md#live-hexu-requests).
 
@@ -318,7 +319,10 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 - **Changes**: click diff line to append location + text to draft (`Esc`/outside closes). **Turn edits** shows per-turn patches.
 - **Disk** (local daemon, beside **Changes**): git worktrees (size, last use, workers) + agent files in `/tmp`, `/var/tmp`, `.scratch`, `~/.scratch`, `~/.cache` (named <=1 h after creation, excl. shared caches like `uv`), Antigravity scratch, largest first; click opens workspace/agent.
 - **Processes** (beside **Disk**): workspace agent-spawned processes (**By agent** collapsing identical siblings, or **Tree**); filter command/PID/`:port`, **All**/**Active**/**Ports**, sort **CPU**/**RAM**/**Name**/**Ports**, expand/collapse all; shows cmdline/PID/PPID/folder/uptime/ports; confirmed kill per process/tree/group/agent.
-- **Execution timeline** jumps to messages/tools/failures (1 timestamp = milestone); **Reply details** shows provider metrics; gauge opens **Turn statistics** + session totals; context meter marks compaction thresholds; **?** footer shows latency, layout time, protocol.
+- **Execution timeline & Agent Profiler:** Jump to messages, tools, and failures (1 timestamp = milestone). Open the Activity Inspector **Profile** tab (or Command Palette **Open agent profiler**) for a zero-cost interactive GPU Flamegraph and chronological Waterfall computed purely on demand from in-memory timeline rows (zero daemon RPCs, timers, or compute when closed; works identically against Hexu and stock Paseo daemons), with search highlighting, slowest-tools breakdown, and Chrome Trace JSON / `.folded` export.
+- **File preview tabs:** Clicking files in Explorer, Markdown links, or the command palette opens read-only workspace file preview tabs (rendered Preview by default for Markdown, Source for line links) with splits, pinning, reordering, groups, and per-host session restore.
+- **Tasks Kanban:** **Tools → Tasks** (`Ctrl+Shift+Y`) shares one native Kanban renderer across **Agents** and workspace **Work cards** (backed by the `kanban` plugin).
+- **Reply details** shows provider metrics; gauge opens **Turn statistics** + session totals; context meter marks compaction thresholds; **?** footer shows latency, layout time, protocol.
 
 | Changes beside the conversation | [Subscriptions and their limits](#subscriptions) |
 | --- | --- |
@@ -330,7 +334,7 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 
 ## Agent Arena
 
-**Tools → Agent Arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. With the duel visible, use **Show all** to expand a reply.
+**Tools → Agent Arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Arena duels are scoped per workspace so multiple workspaces can run duels concurrently while Blind Compare ratings stay shared. Chats save titled by role+question. With the duel visible, use **Show all** to expand a reply.
 
 Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Animations & effects → Motion**; hide duel/audio via header image button or **Zen Mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 
@@ -340,7 +344,7 @@ Without the duel, the verdict, reasoning and question precede both answers. Unre
 
 ## Hive
 
-**Tools → Hive** splits work within one workspace. Agents share permissions and may incur charges. Keep hexu open for launches. Runs resume on reopening. Both tab layouts remember Hive alongside Chat and Arena per workspace.
+**Tools → Hive** splits work within one workspace. Each workspace maintains its own Hive instance so runs advance concurrently across workspaces; existing runs stay accessible under **Host Hive**. Agents share permissions and may incur charges. Keep hexu open for launches. Runs resume on reopening. Both tab layouts remember Hive alongside Chat and Arena per workspace.
 
 1. Describe the task, choose [workspace](#choosing-a-workspace) and check provider/model.
 2. Git defaults to a worktree from the default branch. Uncheck **Create a new worktree for this run** to stay in place.
@@ -364,7 +368,7 @@ Hive and the picker share weekly scores from `models.dev/models.json` without op
 
 The starred **Daemon** row stays at the top of the process list.
 
-**Resources**: CPU/RAM/disk/network/DB/processes by project/agent (**Simple**/**Standard**/**Expert**), disk, FS/SQLite stats, leftover systemd units, scratch, sessions/memories, cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
+**Resources**: CPU/RAM/disk/network/DB/processes by project/agent (**Simple**/**Standard**/**Expert**), disk, FS/SQLite stats, leftover systemd units, scratch, sessions/memories, cleanup. Hold the depth control for 200 ms to open the vertical hold-and-drag tree depth slider. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
 Auto-optimize defaults off and requires a local non-Flatpak session. Enable **Settings → Experimental → Auto-optimize**, then check **Auto-optimize** above processes. Sustained CPU, memory, disk I/O or free-space pressure deprioritizes **Low**, **Background** and heavily loaded **Normal** agents (default priority). Focused and **High** agents stay responsive.
 
@@ -397,7 +401,11 @@ First scan reads all transcripts and daemon history (minutes); refreshes every 5
 
 ## Plugins and YOLO mode
 
-**Settings → Plugins**: counts installed/enabled/updatable daemon plugins. **All** adds built-in pages + **Discover**; search name/ID/description/source/author/category.
+**Settings → Plugins**: counts installed/enabled/updatable daemon plugins and displays per-plugin context footprints (tool count and prompt injection size; **Settings → Skills** shows separate catalog metadata and on-demand instruction totals). **All** adds built-in pages + **Discover**; search name/ID/description/source/author/category.
+
+### Connectors
+
+**Settings → Connectors** manages 15 curated built-in MCP connectors across Mail & Calendar, Files & Storage, Knowledge, Engineering, and Communication, plus custom remote MCP URL and local stdio connectors. Connectors default to lazy-on-demand startup and read-only access, store only typed `SecretRef` values (`EnvVar`, `Keychain`, `DaemonSecret`) with zero plaintext secrets in config or logs, and compile to standard `mcpServers` with additive `hexuConnector` metadata for stock Paseo compatibility.
 
 - Cards: source, preview (click enlarges; arrows switch, `Esc` closes; sample if none), capabilities, UI choice, diagnostics.
 - Daemon switch controls host (details: restart, log, confirm **Remove**); standalone switch toggles visibility. Required plugins stay on/installed.
@@ -478,7 +486,7 @@ Right-click disc, orb, or minimize button (or `Shift+F10` focused) for voice, ag
 
 Hold `Space` to dictate and release to send; tap `Space` to record until `Enter`. Music halves during dictation (check [system audio muting](#budgets-and-voice)). Entry/exit leaves YOLO unchanged; lightning button enables it.
 
-Top bar / `S` crossfades (2 s) 9 styles ([notes](https://github.com/hexuai/hexu-ui/blob/main/assets/instruments) + synth; macOS/Windows default audio, macOS mic prompt once; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (bars, hand drums), **Erhu** (erhu, guzheng, dizi, pipa tremolo), **Classic** (read bells, edit plucks by size, command drums). **Random** rotates to a different style every 8–12 minutes at a chord boundary while Vibe Mode is open and unmuted, showing the playing style in the menu; picking any named style turns it off.
+Top bar / `S` crossfades (2 s) 9 styles ([notes](https://github.com/hexuai/hexu-ui/blob/main/assets/instruments) + synth; macOS/Windows default audio, macOS mic prompt once; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (bars, hand drums), **Erhu** (erhu, guzheng, dizi, pipa tremolo), **Classic** (read bells, edit plucks by size, command drums). **Random** rotates to a different style every 8 to 12 minutes at a chord boundary while Vibe Mode is open and unmuted, showing the playing style in the menu; picking any named style turns it off.
 
 Except Classic, tracks **Resources** (CPU accents, RAM stereo, disk echo; **Sync to Resources**). `V`: mood/key/tempo. `P`/**Potato**: [low-power panel](../images/screenshots/hexu-ui-vibe-potato.png) (black dark/cream light; name/paddle selects lamp, hex freezes/resumes); panel/sound/sync persist. Shows 10 agents (`[`/`]`, `PgUp`/`PgDn`; audio/rim cover all), <=4 voices/step (2 Focus); questions/failures prioritize.
 
@@ -535,7 +543,7 @@ Double-click panel edge to fit text. Animations (slides, folds, rows/tabs/stream
 
 The frame counter measures layout. Hover for whole-frame timing. Click to open **Frame Timing** and adjust **VSync**, **Max FPS** and **Motion**.
 
-Frames sync to refresh; disabling **Settings → Performance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
+Frames sync to refresh; disabling **Settings → Performance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15 to 1000) caps animated repaints (min with VSync; idle/input unaffected). **Settings → Performance → Adaptive prefetch** toggles the local on-device probabilistic prefetch learner (`state_dir()/prefetch-model.json`, 128 KiB cap, zero network upload) with live diagnostics and instant reset.
 
 **Zen Mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance** or Command Center) uses **E-ink** with shaped statuses and grayscale images, logos and terminals. Terminal colors follow **Terminal style** (**Match app theme** uses E-ink).
 

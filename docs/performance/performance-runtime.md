@@ -22,7 +22,7 @@ Subsystems (same VM, med 3 alt): **PTY (historical benchmark):** 1 MB `68.9 ms` 
 
 ## 2. Porffor Compiler Patches and Differential Daemon Flamegraph
 
-Patches 24-26 + zero-copy terminal codec: -24.4% worker ins (`../hexu-server/scripts/porffor-load.mjs`, 2K agents, 40f diff, 2K term lines, 10 s turn; [details](performance.md#porffor-patches-2426-and-the-terminal-codec)).
+Patches 24-26 + zero-copy terminal codec: -24.4% worker ins (`../hexu-server/scripts/porffor-load.mjs`, 2K agents, 40f diff, 2K term lines, 10 s turn; [details](performance.md#porffor-patches-24-26-and-the-terminal-codec)).
 
 ![Porffor native daemon worker differential CPU flamegraph](../images/charts/perf-flamegraph-porffor.svg)
 

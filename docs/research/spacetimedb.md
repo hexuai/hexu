@@ -23,7 +23,7 @@ One [module](https://spacetimedb.com/docs/databases) holds tables + server funct
 - **Schedules (fork-only):** *In:* cadence, single-claim due slots, leases, completion, next wake (`claimDueRun`/`finishRun`, `hexu-paseo/packages/server/src/server/schedule/service.ts`). *Out:* workers (worktrees, launch, surviving-run checks, cleanup; keep missed-run/restart semantics first).
 - **Command receipts (fork-only):** *In:* atomically validate fingerprint, reserve ID, enqueue; expose completion by ID (`hexu-paseo/packages/server/src/server/message-receipts/receipts-table.ts`). *Out:* daemon provider delivery (receipt cannot prove external exactly-once; defer until recovery tested).
 
-[Reducers](https://spacetimedb.com/docs/functions/reducers/): transactional, retryable; keep fs/credentials/process control in daemon. [Scheduled calls](https://spacetimedb.com/docs/tables/schedule-tables): expiry, rollups, due work. [Procedures](https://spacetimedb.com/docs/functions/procedures): HTTP cannot roll back w/ DB – keep provider calls in host workers.
+[Reducers](https://spacetimedb.com/docs/functions/reducers/): transactional, retryable; keep fs/credentials/process control in daemon. [Scheduled calls](https://spacetimedb.com/docs/tables/schedule-tables): expiry, rollups, due work. [Procedures](https://spacetimedb.com/docs/functions/procedures): HTTP cannot roll back w/ DB - keep provider calls in host workers.
 
 Example: scheduled reducer inserts `(schedule, due)` job; daemon claims w/ expiring lease + generation; completion must match generation. Post-launch crash: successor checks existing run before retrying; surface uncertain execution; never blindly resend undeduplicated commands.
 

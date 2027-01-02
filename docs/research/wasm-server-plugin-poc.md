@@ -20,7 +20,7 @@ hexud --host localhost:6778 plugin install "$PWD/examples/plugins/wasm-server-c"
 hexud --host localhost:6778 plugin ls
 ```
 
-Enable interactive session tools. On fresh install, `rust_tally_add` with `{"by":3}` then `rust_tally_read` with `{}` both return 3 and `nowMs`. C’s `c_` tools count independently. Increments require integers 1–1,000,000. Totals survive reload and cannot exceed 4,294,967,295.
+Enable interactive session tools. On fresh install, `rust_tally_add` with `{"by":3}` then `rust_tally_read` with `{}` both return 3 and `nowMs`. C’s `c_` tools count independently. Increments require integers 1-1,000,000. Totals survive reload and cannot exceed 4,294,967,295.
 
 Ship `paseo-plugin.json` with the module. Recipients need no compiler, build command or dependency installation.
 
@@ -92,7 +92,7 @@ Import only needed functions. Arguments are i32, pointers and lengths address gu
 | `hexu_host_kv_get(key, len, out, capacity)` | i32 bytes copied, -1 for missing, -2 for insufficient capacity. |
 | `hexu_host_kv_set(key, len, value, size)` | i32 zero stages a UTF-8 value for this call. Invalid spans or quota violations fail the call. |
 
-**All installation users share storage. Keep secrets out of storage and logs.** Per configured plugin ID, allow 64 entries totaling ≤65,536 serialized bytes. UTF-8 keys take 1–128 bytes, values ≤4,096.
+**All installation users share storage. Keep secrets out of storage and logs.** Per configured plugin ID, allow 64 entries totaling ≤65,536 serialized bytes. UTF-8 keys take 1-128 bytes, values ≤4,096.
 
 Calls run serially. Only successful calls atomically replace `wasm-kv.json` in plugin data. Validation, discovery, errors, traps and shutdown never commit.
 
@@ -119,7 +119,7 @@ One x86-64 Sortie VM, four vCPUs, Ubuntu 24.04, Node 22.24.0, Rust 1.101.0, Clan
 - `PluginRuntime.callTool` · 200 warmup reads, 2,000 sequential reads, 200 increments including logging and synchronized writes. Host load and disk latency affect timing.
 - Post-call procfs `VmRSS` includes shared pages, excludes parent daemon. Isolation accounts for most resident memory.
 
-Only WASM guests were measured. The supplied native AOT comparison is ~30–46 MB per OS-specific server plugin.
+Only WASM guests were measured. The supplied native AOT comparison is ~30-46 MB per OS-specific server plugin.
 
 ### Reproduce
 

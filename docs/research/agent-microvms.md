@@ -67,9 +67,9 @@ Persistent machine + **Allow** net:
 
 |Setting|Default|hexu-ui range|Flag|
 |---|---|---|---|
-|CPUs|2|1–16 vCPUs|`--cpus`|
-|Memory|2 GB|0.5–32 GB|`--mem`|
-|Disk|10 GB|1–128 GB|`--storage`|
+|CPUs|2|1-16 vCPUs|`--cpus`|
+|Memory|2 GB|0.5-32 GB|`--mem`|
+|Disk|10 GB|1-128 GB|`--storage`|
 
 Passed to `machine run`/`machine create`. **Disk**=image layers+guest data (excl. shared host writes/RAM snapshots). Persistent status shows limits; default edits leave existing machines unchanged.
 
