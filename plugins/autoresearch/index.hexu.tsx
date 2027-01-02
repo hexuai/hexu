@@ -2,7 +2,7 @@ import {
   Button, Column, Divider, Row, Switch, Text, TextField, openPage, request, toast,
   useEffect, useMemo, useRef, useState, type HexuUi, type Node, type PlaceProps,
 } from "hexu/plugin";
-import type { Configuration, Entry, RunPoint, RunSummary } from "./server/experiments";
+import type { Configuration, Entry, RunPoint, RunSummary } from "./shared/types";
 import {
   buildDeclarativeSpecs, exportCsv, exportJsonl, formatDuration, formatNumber,
   type AnalyticsTab, type XAxisMode,
