@@ -21,7 +21,7 @@ target a different prefix explicitly.
 - Server bundle: `<prefix>/opt/hexu/paseo-<backend-version>-porffor-<host>/` contains `hexu-server` and the `hexu-paseo` executable and helpers.
 - Commands: `<prefix>/bin/hexu` manages the bundle. `<prefix>/bin/hexu-server` runs the active server release. An existing `<prefix>/bin/hexud`, its former name, keeps working, but new installs have none. The installer can add `bin/paseo` on fresh or migrated homes (`.cmd` on Windows).
 - Linux/Windows UI: `<prefix>/bin/hexu-ui` + `hexu.desktop` (Linux), `<prefix>/bin/hexu-ui.cmd` (Windows)
-- macOS 13+ UI: `/Applications/hexu.app` (`~/Applications/hexu.app` if unwritable); picks newest macOS release (reports missing UI without DMG; `hexu update` updates app; `hexu remove` keeps it).
+- macOS 13+ UI lives in `/Applications/hexu.app` or `~/Applications/hexu.app` if the system folder is unwritable. The quickstart script installs it. If you already have the CLI, run `hexu update --only-ui` to install the app separately. Both methods select the newest release with a macOS disk image and report when none is available. `hexu install` and `hexu update` can update an existing app. `hexu remove` keeps it.
 
 Static Linux resolves `/etc/hosts` and DNS only (no Avahi `.local`). Install Git, coding tools and `clang` separately. Check [external plugin](porffor-port.md#external-plugins-without-nodejs) and [desktop requirements](hexu-ui.md#install-or-build). Standalone `./hexu-server-linux-x64` unpacks to a cache (`HEXU_SERVER_DIR` override). For managed installs use `hexu start`.
 

@@ -50,7 +50,7 @@ folder containing the installer.
 ```
 
 Use `--dir` with a quoted folder path to choose a different location. Open a
-new terminal to use the `hexu` command. See [CLI-only installation](../guides/daemon.md#installation)
+new terminal to use the `hexu` command. See [command-line installation](../guides/daemon.md#installation)
 if you already have the CLI binary.
 
 ## First launch: setup wizard
