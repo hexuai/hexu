@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { stageBundledPlugins } from "./plugin-staging";
 
 const ROOT = resolve(import.meta.dir, "..");
-const BUNDLED_SERVER_PLUGINS = ["cua-driver", "kanban", "manager", "parquet", "records", "shared-board", "sortie", "visual-ask"];
+const BUNDLED_SERVER_PLUGINS = ["autoresearch", "cua-driver", "devtools", "kanban", "manager", "parquet", "records", "shared-board", "sortie", "visual-ask"];
 
 describe("bundled plugins standalone build and regressions", () => {
   for (const name of BUNDLED_SERVER_PLUGINS) {
@@ -98,7 +98,7 @@ describe("bundled plugins standalone build and regressions", () => {
         .filter((manifest) => existsSync(manifest))
         .map((manifest) => JSON.parse(readFileSync(manifest, "utf8")).id.replace(/^paseo-/, ""));
       expect([...staged].sort()).toEqual(expected.sort());
-      for (const id of ["kanban", "parquet", "records"]) expect(staged).toContain(id);
+      for (const id of ["autoresearch", "devtools", "kanban", "parquet", "records"]) expect(staged).toContain(id);
       for (const id of staged) {
         const manifest = JSON.parse(readFileSync(join(dest, id, "paseo-plugin.json"), "utf8"));
         expect(manifest.id).toBe(id);
