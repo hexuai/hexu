@@ -44,33 +44,33 @@ Every prompt, skill, system instruction, and tool/schema description shipped to 
 - `sortie sync` sets old mtimes and never deletes: sync into a fresh dir or `touch` sources and confirm cargo logs `Compiling hexu-ui`.
 - Build `--locked`. Only `Cargo.lock` pins `fastframe-*`; update deliberately in a dedicated commit.
 - Keep `hexuai/hexu-paseo` as a separate sibling checkout at `../hexu-paseo` (override with `HEXU_PASEO_DIR`); it has its own CI and release workflows.
-- `native/xterm/upstream` is generated: edit `local.patch` and run `native/xterm/scripts/vendor.ts`.
+- In `hexu-server`, `deps/xterm/upstream` is generated: edit `deps/xterm/local.patch` and run `deps/xterm/scripts/vendor.ts`.
 - Pin workflow actions by commit; downloads by version + SHA-256.
 - CI macOS jobs are optional (runners can stall hours): merge/release once Linux/Windows pass. New macOS jobs MUST set `continue-on-error: true` and `publish` MUST NOT need them. Report macOS unchecked until passed.
-- Builds for other machines MUST NOT target host CPU (`build-hexu-ui-pgo.ts` always does; `build-tp3-native.mjs` unless `--portable`).
+- Builds for other machines MUST NOT target host CPU (`scripts/build-hexu-ui-pgo.ts` in `hexu-ui` always does; `scripts/build-tp3-native.mjs` in `hexu-server` unless `--portable`).
 
 # Daemon, stored data and tests
 
 - Never stop/restart the port-6767 daemon without permission (hosts running agents, incl. yours). Test on an isolated `PASEO_HOME`, `HEXU_HOME` and port (`XDG_*` does not move `~/.hexu`).
 - Older/newer daemons connect: gate versioned features on `state.features()`. New reply fields MUST be optional/defaulted; new tagged enums MUST have `#[serde(other)]` (unparseable payloads can drop silently).
-- TP wire format: update `native/hexu-ui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, and `hexu-paseo` (`packages/protocol/src/turbopaseo*.ts`) together, version-negotiated. Regenerate `native/hexu-ui/testdata` via `bun scripts/tp-wire-fixture.ts write native/hexu-ui/testdata` and run `make hexu-ui-wire-check` (compares both directions with `HEXU_PASEO_DIR` / `../hexu-paseo`).
-- UI code reaches a server only via `UiCommand`/`DaemonEvent`; build wire messages in `native/hexu-ui/src/client`. Contract: [docs/reference/backends.md](docs/reference/backends.md).
+- TP wire format: update `hexu-ui` (`src/turbopaseo.rs`), `hexu-server` (`deps/tp3-napi/tp3_native.c`), and `hexu-paseo` (`packages/protocol/src/turbopaseo*.ts`) together, version-negotiated. In `hexu-ui`, regenerate `testdata` via `bun scripts/tp-wire-fixture.ts write testdata` and run `make wire-check` (compares both directions with `HEXU_PASEO_DIR` / `../hexu-paseo`).
+- UI code reaches a server only via `UiCommand`/`DaemonEvent`; build wire messages in `src/client` of `hexu-ui`. Contract: [docs/reference/backends.md](docs/reference/backends.md).
 - After reconnect, resend only daemon-deduplicated commands (messages by ID); other waiting commands MUST error when disconnected/dropped.
 - Write state atomically via `session::write_private` (`0600`); pre-create private SQLite files `0600`. Open daemon/other-agent DBs and transcripts read-only.
 - Bump store version on layout/semantics changes; rebuild other-version caches; leave newer non-cache data untouched.
 - Open agent/plugin/page links via `browser::open_link` or `browser::open_external_url` (scheme-checked).
 - Under `cfg!(test)`, settings/state/cache writes and sound MUST be disabled or use temp paths. Tests missing required tools/files/env MUST fail or print not-run.
-- CI compiles `hexu-ui` + tests on Linux/Windows/macOS, runs full suite on Linux only (subset Windows, GPU sampler macOS): report other platforms untested unless run. After editing `protocol.rs` or `turbopaseo.rs`, run `cargo test --locked` in `native/hexu-ui/mobile`.
+- `hexu-ui` CI compiles the app + tests on Linux/Windows/macOS, runs full suite on Linux only (subset Windows, GPU sampler macOS): report other platforms untested unless run. After editing `src/protocol.rs`, `src/turbopaseo.rs`, `src/connection.rs`, or `src/relay.rs`, run `cargo test --locked` in `../android/rust` if it is checked out.
 
-# Interface rules (`native/hexu-ui`)
+# Interface rules (`hexu-ui`)
 
-- Prefer `ui/widgets.rs`. Hand-painted controls MUST set role/name/state via `widget_info` and render keyboard focus + hover.
+- Prefer `src/ui/widgets.rs`. Hand-painted controls MUST set role/name/state via `widget_info` and render keyboard focus + hover.
 - Use `Palette` colors, never literals (except art, brand marks, charts). Color-coded status MUST also use text, icon, or spoken name.
 - Confirm stops/deletes via `loss.rs`, `confirm_removal`, or `confirm_dialog`. Double-click's 2nd half MUST NOT confirm.
 - On request failure, revert optimistic UI, show error, and restore typed text.
 - Stop decorative motion when **Settings → Motion** is off (`motion::is_on()`).
 
-# Frame, hot path and cache rules (`native/hexu-ui`)
+# Frame, hot path and cache rules (`hexu-ui`)
 
 - Whole-frame UI-thread budget: 1 ms p50/p95 (layout, tessellation, upload, submit). Frame counter shows layout only; its popup shows whole frame.
 - Before editing a hot path, name loop, frequency, input size, and measured cost (measure first if missing). Rank by cost.
