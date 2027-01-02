@@ -28,7 +28,7 @@ Preload on mic open/composer focus; test >5 min idle timeouts; measure RAM+VRAM 
 
 ## D5: text while speaking
 
-Reruns installed model on growing clip ([measurements](../performance/performance.md#spoken-manager-commands)). Next: prove `transcribe.cpp` streaming works; compare vs growing-clip + pause-time whole-phrase replacement: (1) Parakeet v2 GPU rerun/~320 ms, (2) Parakeet Unified EN @ 160/320/480 ms (may emit final), (3) Nemotron 3.5 @ 0/240/480/1,040 ms, (4) X-ASR zh-en (Apache-2.0, ~610 MB) @ 160 ms ZH/mixed. **Adopt:** most accurate with p95 first-right-word ≤700 ms, low rewrite churn. Agents get final text only; keep hexu-ui within [frame budget](../../AGENTS.md#frame-hot-path-and-cache-rules-nativehexu-ui).
+Reruns installed model on growing clip ([measurements](../performance/performance.md#spoken-manager-commands)). Next: prove `transcribe.cpp` streaming works; compare vs growing-clip + pause-time whole-phrase replacement: (1) Parakeet v2 GPU rerun/~320 ms, (2) Parakeet Unified EN @ 160/320/480 ms (may emit final), (3) Nemotron 3.5 @ 0/240/480/1,040 ms, (4) X-ASR zh-en (Apache-2.0, ~610 MB) @ 160 ms ZH/mixed. **Adopt:** most accurate with p95 first-right-word ≤700 ms, low rewrite churn. Agents get final text only; keep hexu-ui within [frame budget](../../AGENTS.md#frame-hot-path-and-cache-rules-hexu-ui).
 
 ## D6: hints and number rules
 
