@@ -10,7 +10,7 @@ Run coding agents across [backends](../reference/backends.md) and review work be
 - **Coordinate:** [Manager](#manager) · [Board](#workspace-board) · [Panes/terminals/browser](#terminals-and-browser-tabs) · [Computer Use](#computer-use) · [Arena](#agent-arena) · [Hive](#hive)
 - **Monitor:** [Resources/cleanup](#resources-and-cleanup) · [Statistics](#statistics) · [Bug reports](#bug-reports)
 - **Configure:** [Settings](#find-a-setting) · [Skills](#skills) · [Plugins/YOLO](#plugins-and-yolo-mode) · [Budgets/voice](#budgets-and-voice) · [Daemon](#daemon-settings)
-- **Customize:** [Appearance/motion](#appearance-and-motion) · [Stroll](#stroll) · [Vibe](#vibe-mode) · [Graph](#agent-graph)
+- **Customize:** [Appearance/motion](#appearance-and-motion) · [Agent Office](#agent-office) · [Vibe](#vibe-mode) · [Graph](#agent-graph)
 
 ## Install or build
 
@@ -462,21 +462,11 @@ Checks on startup, in the background for `hexu` CLI crashes, and on local daemon
 
 ## Ambient views
 
-### Stroll
+### Agent Office
 
-`Ctrl+Shift+P` shows all agents on a seaside promenade. Click to open chat. A ring marks your previous chat.
+`Ctrl+Shift+P` opens **Agent Office**, a live ambient view of active, waiting, finished, and idle agents across workspaces. Click any agent to jump directly to its conversation, or press `Esc` to return.
 
-- Running agents walk, pausing to greet each other. Bubbles show new tool calls for loaded chats or reported progress. Subagents follow running parents.
-- Agents needing input wave. Finished agents hold balloons. Live finishes launch project-colored rockets.
-- Failed agents stand under rain clouds. Those out of quota queue for ice cream. Idle agents doze on benches.
-
-The dog accompanies a running agent and chases pigeons. The guitarist plays during work. Click either, the cat, boat, balloon, pigeons, sea or night sky for reactions.
-
-Lighting and sky follow local time and actual moon phase. Change hours with `←`/`→`, wheel or sun/moon drag. `T` cycles dawn/noon/dusk/midnight/live. `R` restores live time. `F` launches fireworks. `Esc` returns.
-
-**Settings → Animations & effects → Motion** off freezes the scene and disables `F`.
-
-![Agents walking and dozing on a promenade by the sea](../images/screenshots/hexu-ui-stroll.png)
+**Settings → Animations & effects → Motion** off freezes scene animations.
 
 ### Vibe Mode
 

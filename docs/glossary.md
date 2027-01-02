@@ -48,6 +48,6 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `hexua
 | Visual Ask | Interactive native UI widget plugin (`plugins/visual-ask/`) for structured agent prompts, including `chart` scientific visualizations. |
 | Vibe Mode | Ambient musical view mapping agent activity to procedural grooves and a minimizable dock orb. |
 | Zen Mode | Distraction-free E-ink grayscale workspace mode hiding chrome and decorative motion. |
-| Stroll | Promenade ambient view showing agent status along a seafront scene. |
+| Agent Office | Live ambient workspace view showing running, waiting, finished, and idle agents with direct jump-to-chat navigation. |
 | Sweep | Keyboard-driven triage view for keeping, snoozing, or archiving idle workspaces. |
 | `gust` / `sortie` | Distributed Rust/Zig build wrapper (`gust`) and ephemeral VM runner (`sortie`) used for development and CI. |
