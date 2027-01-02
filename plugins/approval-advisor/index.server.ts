@@ -2,6 +2,7 @@ import { defineRpc } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { classifyRisk, riskLevels } from "./server/risk";
+import { registerAdvisories } from "./server/advisories";
 
 const list = defineRpc({
   name: "approval-advisor.list",
@@ -18,7 +19,7 @@ const list = defineRpc({
 });
 
 export default function contribute(server: PluginServerContext) {
-  const dispose = server.handle(list, async ({ agentId }, context) => {
+  server.handle(list, async ({ agentId }, context) => {
     const snapshot = await context.paseo.agents.ref(agentId).refresh();
     const pending = snapshot?.agent.pendingPermissions;
     return {
@@ -29,5 +30,5 @@ export default function contribute(server: PluginServerContext) {
       }),
     };
   });
-  return () => { if (typeof dispose === "function") dispose(); };
+  return registerAdvisories(server);
 }

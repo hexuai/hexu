@@ -197,6 +197,7 @@ function ForgePage({ agentId }: PlaceProps) {
   });
   useEffect(() => { void load(); }, []);
   return <Column style={{ padding: 16, gap: 10 }}>
+    <Button label="Smart Commit" onPress={() => openPage("smart-commit")} />
     {error ? <Text>{error}</Text> : null}
     {busy ? <Text muted>Loading projects</Text> : null}
     {!projects && !busy ? <Button label="Retry projects" onPress={load} /> : null}
@@ -207,7 +208,61 @@ function ForgePage({ agentId }: PlaceProps) {
   </Column>;
 }
 
+interface CommitPlan { revision: string; groups: { id: string; paths: string[]; message: string }[] }
+
+function SmartCommitPanel({ workspaceId }: { workspaceId: string }) {
+  const { busy, error, run } = useOperation();
+  const [plan, setPlan] = useState<CommitPlan | null>(null);
+  const [selected, setSelected] = useState("");
+  const [message, setMessage] = useState("");
+  const [committed, setCommitted] = useState("");
+  const refresh = async () => {
+    setSelected("");
+    setPlan(null);
+    setPlan(await request<CommitPlan>("forge.smart_commit.plan", { workspaceId }));
+  };
+  useEffect(() => { void run(refresh); }, []);
+  return <Column style={{ padding: 16, gap: 10 }}>
+    <Row style={{ gap: 8 }}>
+      <Text bold>Smart Commit</Text>
+      <Button label="Refresh plan" disabled={busy} onPress={() => run(refresh)} />
+    </Row>
+    {committed ? <Text>Created commit {committed.slice(0, 12)}</Text> : null}
+    {error ? <Text>{error}</Text> : null}
+    {!plan && busy ? <Text muted>Inspecting workspace changes</Text> : null}
+    {plan?.groups.length === 0 ? <Text muted>No committable workspace changes.</Text> : null}
+    {plan?.groups.map((group) => <Column key={group.id} style={{ gap: 6 }}>
+      <Divider />
+      <Text bold>{group.message}</Text>
+      {group.paths.map((path) => <Text key={path} muted>{path}</Text>)}
+      {selected === group.id ? <Column style={{ gap: 6 }}>
+        <TextField value={message} placeholder="Conventional Commit subject" onChange={setMessage} />
+        <Text muted>Commits the working-tree contents of the listed files.</Text>
+        <Row style={{ gap: 8 }}>
+          <Button label="Create local commit" disabled={busy || !message.trim()} onPress={() => run(async () => {
+            const result = await request<{ commit: string }>("forge.smart_commit.apply",
+              { workspaceId, revision: plan.revision, group: group.id, message });
+            setCommitted(result.commit);
+            await refresh();
+          })} />
+          <Button label="Cancel" disabled={busy} onPress={() => setSelected("")} />
+        </Row>
+      </Column> : <Button label="Review commit" disabled={busy} onPress={() => {
+        setSelected(group.id);
+        setMessage(group.message);
+      }} />}
+    </Column>)}
+  </Column>;
+}
+
+function SmartCommitPage({ workspaceId }: PlaceProps) {
+  return workspaceId ? <SmartCommitPanel key={workspaceId} workspaceId={workspaceId} />
+    : <Text>Select a Git workspace.</Text>;
+}
+
 export default function contribute(ui: HexuUi) {
+  ui.page({ id: "smart-commit", title: "Smart Commit", icon: "GitCommit", Component: SmartCommitPage });
+  ui.action({ id: "forge.smart-commit", title: "Open Smart Commit", slash: "smart-commit", run: () => openPage("smart-commit") });
   ui.page({ id: "inbox", title: "Forge", icon: "GitPullRequest", Component: ForgePage });
   ui.action({ id: "forge.open", title: "Open forge inbox", slash: "forge", run: () => openPage("inbox") });
 }
