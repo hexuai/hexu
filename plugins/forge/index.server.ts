@@ -3,6 +3,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { Forge, diffLines, repositories, revisionKey } from "./server/forge";
 import { Store } from "./server/store";
+import { registerSmartCommit } from "./server/smart-commit-plugin";
 
 const provider = z.enum(["github", "gitlab"]);
 const project = z.string().min(1).max(512);
@@ -132,5 +133,5 @@ export default function contribute(server: PluginServerContext) {
     await api.submit(input.number, revision, input.verdict, input.body);
     return { ok: true as const };
   });
-  return () => {};
+  return registerSmartCommit(server);
 }

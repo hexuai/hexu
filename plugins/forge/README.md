@@ -41,3 +41,9 @@ For a source checkout, link the plugin with
    session by ID in hexu.
 
 Run the mock suite with `bun test plugins/forge` from the repository root.
+
+## Smart Commit
+
+Open **Smart Commit** from Forge or run `/smart-commit` in a Git workspace. Review the file groups, edit a proposed Conventional Commit subject, and confirm **Create local commit**. Forge refreshes the plan after each commit. Agents can call `forge_smart_commit_plan` and apply one reviewed group with `forge_smart_commit_apply`.
+
+Proposals group whole files by package or related path, so review their scope before committing. Forge checks the plan against current workspace contents, commits the working-tree versions of selected files, and preserves unrelated index and working-tree changes. Review any staged and unstaged edits to a selected file together.
