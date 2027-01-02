@@ -500,7 +500,7 @@ Open the sidebar footer palette. Type to filter, arrow through groups and hover 
 
 **Auto** tracks system appearance. Choose matching light/dark themes on its settings card, including plugins declaring either appearance. Missing themes revert to **Light** or **Dark** defaults. `~/.hexu/ui/config.json` stores `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for plugins).
 
-hexu has 27 themes + **Auto**. Flags for some of them:
+hexu has 30 themes + **Auto**. Flags for some of them:
 
 | Look | Flag |
 | --- | --- |
@@ -508,6 +508,9 @@ hexu has 27 themes + **Auto**. Flags for some of them:
 | Afterburner (navy/amber) | `hexu-ui --theme afterburner` |
 | [Mac OS 9 (Platinum)](../images/screenshots/hexu-ui-macos9.webp) | `hexu-ui --theme macos9` |
 | NeXTSTEP (four grays, black title bar) | `hexu-ui --theme nextstep` |
+| KDE 2 (stippled blue title bar) | `hexu-ui --theme kde2` |
+| CDE (Motif bevels, `dtwm` frame) | `hexu-ui --theme cde` |
+| BeOS (yellow window tab) | `hexu-ui --theme beos` |
 | E-ink (black on paper, thin lines, almost no color) | `hexu-ui --theme e-ink` |
 | Windows 2000 (bevels, [win2kcss](https://github.com/maci0/win2kcss) icons) | `hexu-ui --theme win2k` |
 | Windows XP (blue/cream Luna) | `hexu-ui --theme winxp` |
